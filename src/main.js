@@ -1,6 +1,6 @@
 // App controller. Decodes #d=, then shows either the landing page, the one-card story or the
 // Share Studio grid. No network calls besides this page's own static files.
-import { decodeHash, encodeHash, unpackShare, cleanHandle } from './hash.js';
+import { canonicalShare, decodeHash, encodeHash, unpackShare, cleanHandle } from './hash.js';
 import { CARDS, COMPASSES, COMPASS_KEYS, CARD_CSS, renderCard, fitCard, cardSize, cardName, tok } from './cards.js';
 import { cardToPng, saveBlob, zipStore, inlineFontCss, isMobilePhone, blobToDataUrl } from './export-png.js';
 import { DEMO_SHARE } from './demo-data.js';
@@ -247,10 +247,21 @@ function resizeStudio() {
 
 // ───────────────────────────── shared chrome ─────────────────────────────
 function segButtons(container) {
-  container.innerHTML = COMPASS_KEYS.map((k) => {
-    const name = state.view.compass[k].archetype;
-    return `<button type="button" data-compass="${k}" aria-pressed="${k === state.compass}" title="${COMPASSES[k].title}: ${name}"><span class="long">${COMPASSES[k].title}</span><span class="short">${COMPASSES[k].title.split(' ')[0]}</span></button>`;
-  }).join('');
+  container.replaceChildren(...COMPASS_KEYS.map((key) => {
+    const title = COMPASSES[key].title;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.compass = key;
+    button.setAttribute('aria-pressed', String(key === state.compass));
+    button.title = `${title}: ${state.view.compass[key].archetype}`;
+    for (const [size, text] of [['long', title], ['short', title.split(' ')[0]]]) {
+      const span = document.createElement('span');
+      span.className = size;
+      span.textContent = text;
+      button.append(span);
+    }
+    return button;
+  }));
 }
 
 function render() {
@@ -310,6 +321,7 @@ function syncHash() {
 }
 
 function loadShare(share, { demo = false, params = new URLSearchParams() } = {}) {
+  share = canonicalShare(share);
   const view = unpackShare(share); // throws on anything that is not a share object
   state.share = share;
   state.view = view;
@@ -681,7 +693,7 @@ function wire() {
   $('download-all').addEventListener('click', (e) => downloadAll(e.currentTarget));
 
   // roast
-  $('copy-roast').addEventListener('click', () => copyText(roastPromptFromFacts(state.view.year, roastFacts(state.view)), 'Roast prompt copied. It contains aggregate numbers only.'));
+  $('copy-roast').addEventListener('click', () => copyText(roastPromptFromFacts(state.view.year, roastFacts(state.view)), 'Roast prompt copied (summary stats only, no raw chats)'));
   $('paste-roast').addEventListener('click', () => {
     const panel = $('roast-panel');
     panel.hidden = !panel.hidden;

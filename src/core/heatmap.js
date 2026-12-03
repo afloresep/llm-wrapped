@@ -1,4 +1,3 @@
-// GENERATED from src/heatmap.mjs by scripts/sync-web.mjs. Do not edit: change the source and re-run.
 // The year heatmap: one digit per calendar day. Pure (no Node APIs), shared with the browser viewer.
 import { dayDiff } from './util.js';
 

@@ -1,13 +1,34 @@
-// GENERATED from src/hash.mjs by scripts/sync-web.mjs. Do not edit: change the source and re-run.
 // Zero-server sharing: the share card data lives in the URL fragment (#d=...), which browsers
 // never send to a server. deflate-raw + base64url of a compact array-packed subset of the payload.
 //
 // This file uses only web-standard APIs (CompressionStream, TextEncoder, btoa), so the exact same
 // module runs in Node >= 18 and in the browser viewer.
 
-async function pipe(bytes, transform) {
-  const stream = new Blob([bytes]).stream().pipeThrough(transform);
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+async function pipe(bytes, transform, maxBytes = 262_144) {
+  const reader = new Blob([bytes]).stream().pipeThrough(transform).getReader();
+  let length = 0;
+  const chunks = [];
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxBytes) {
+        await reader.cancel();
+        throw new Error('Share exceeds the decompressed size limit');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const result = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return result;
 }
 
 function toBase64Url(bytes) {
@@ -33,23 +54,42 @@ export async function encodeHash(value) {
 /** Inverse of encodeHash. Accepts "#d=...", "d=..." or the bare string. */
 export async function decodeHash(hash) {
   const s = String(hash).replace(/^#/, '').replace(/^d=/, '');
+  if (s.length > 32_768) throw new Error('Share exceeds the encoded size limit');
+  if (!/^[A-Za-z0-9_-]+$/.test(s)) throw new Error('Invalid share encoding');
   const bytes = await pipe(fromBase64Url(s), new DecompressionStream('deflate-raw'));
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
+export function viewerUrl(base) {
+  // Validate the original spelling too: URL otherwise accepts whitespace and backslashes.
+  if (typeof base !== 'string' || !/^https?:\/\//i.test(base) || /[\s\x00-\x1f\x7f\\&|;<>"'`$^()!{}]/.test(base)) {
+    throw new Error('--url expects an absolute HTTP or HTTPS viewer URL without shell metacharacters');
+  }
+  try {
+    const url = new URL(base);
+    if (url.hostname && !url.username && !url.password) return url;
+  } catch { /* invalid host or port */ }
+  throw new Error('--url expects a valid HTTP or HTTPS viewer URL');
+}
+
 export function shareUrl(base, encoded) {
-  return `${String(base).replace(/#.*$/, '')}#d=${encoded}`;
+  const url = viewerUrl(base);
+  url.hash = `d=${encoded}`;
+  return url.href;
 }
 
 /** "@name" (letters, digits, underscore, dot, dash; 30 at most) or null. Anything else is dropped. */
 export function cleanHandle(h) {
-  const m = /^@?([A-Za-z0-9_.-]{1,30})$/.exec(String(h ?? '').trim());
+  const m = /^@?([A-Za-z0-9_.-]{1,30})$/.exec(typeof h === 'string' && h.length <= 64 ? h.trim() : '');
   return m ? `@${m[1]}` : null;
 }
 
 // ----------------------------------------------------------------------------- compact share schema
 // millions of tokens: whole millions for big numbers, three decimals below 100M so a light year is not rounded to zero
-const M = (tokens) => (tokens >= 1e8 ? Math.round(tokens / 1e6) : Math.round(tokens / 1e3) / 1e3);
+function M(value) {
+  const tokens = number(value);
+  return tokens >= 1e8 ? Math.round(tokens / 1e6) : Math.round(tokens / 1e3) / 1e3;
+}
 const m6 = (tokensM) => Math.round(tokensM * 1e6);
 
 /**
@@ -66,7 +106,7 @@ export function packShare(p, { handle = p.handle } = {}) {
     y: p.meta.year,
     t: [
       M(h.total_tokens),
-      Math.round(h.est_api_cost_usd),
+      Math.round(number(h.est_api_cost_usd)),
       h.providers,
       h.models_used,
       h.active_days,
@@ -80,13 +120,13 @@ export function packShare(p, { handle = p.handle } = {}) {
       h.days_in_period,
       M(h.output_tokens),
     ],
-    p: p.top_providers.slice(0, 6).map((x) => [x.label, x.share_pct, Math.round(x.cost_usd), M(x.total_tokens), x.top_model_display]),
+    p: p.top_providers.slice(0, 6).map((x) => [x.label, x.share_pct, Math.round(number(x.cost_usd)), M(x.total_tokens), x.top_model_display]),
     m: p.top_models.slice(0, 6).map((x) => [x.display_name, x.share_pct, M(x.total_tokens), x.provider]),
     e: {
-      n: p.eras.models.map((x) => x.short_name),
+      n: p.eras.models.slice(0, 7).map((x) => x.short_name),
       // per month: total (M tokens), then each series' share in permille (top models..., Other)
-      r: p.eras.months.map((mo) => [p.web_export ? mo.total_tokens : M(mo.total_tokens), ...p.eras.series.map((s) => Math.round((mo.share_pct[s] ?? 0) * 10))]),
-      c: p.eras.chapters.map((c) => [Number(c.start_month.slice(5)), Number(c.end_month.slice(5)), c.title, c.dominant_share_pct, c.share_of_year_pct]),
+      r: p.eras.months.slice(0, 12).map((mo) => [p.web_export ? mo.total_tokens : M(mo.total_tokens), ...p.eras.series.slice(0, 8).map((s) => Math.round(number(mo.share_pct?.[label(s)]) * 10))]),
+      c: p.eras.chapters.slice(0, 12).map((c) => [Number(string(c.start_month, 7).slice(5)), Number(string(c.end_month, 7).slice(5)), c.title, c.dominant_share_pct, c.share_of_year_pct]),
     },
     // three compasses in five numbers: vibe and stack share one x (nerd_vs_saas)
     c: [a.point.x, a.point.y, b.point.x, vibe.point.y, b.point.y, a.archetype, vibe.archetype, b.archetype],
@@ -102,7 +142,7 @@ export function packShare(p, { handle = p.handle } = {}) {
       b.x.metrics.saas_product_prompts,
       b.y.metrics.effective_providers,
     ],
-    val: p.values.map((v) => [v.label, v.stat]),
+    val: p.values.slice(0, 20).map((v) => [v.label, v.stat]),
     k: {
       d: pk.busiest_token_day ? [pk.busiest_token_day.date, M(pk.busiest_token_day.tokens), pk.busiest_token_day.pct_of_year, pk.busiest_token_day.top_model_display] : null,
       p: pk.busiest_prompt_day ? [pk.busiest_prompt_day.date, pk.busiest_prompt_day.prompts] : null,
@@ -137,22 +177,22 @@ export function packShare(p, { handle = p.handle } = {}) {
       sj.prompts_with_swears,
       sj.one_every_n_prompts,
       sj.top_word ? [sj.top_word.word, sj.top_word.lang, sj.top_word.count] : null,
-      sj.by_lang.map((l) => [l.lang, l.count, (l.words ?? []).slice(0, 8).map((w) => [w.word, w.count])]),
+      sj.by_lang.slice(0, 6).map((l) => [l.lang, l.count, (l.words ?? []).slice(0, 8).map((w) => [w.word, w.count])]),
       sj.top_strong_word ? [sj.top_strong_word.word, sj.top_strong_word.lang, sj.top_strong_word.count] : null,
     ];
   }
   const hm = p.heatmap;
   if (hm) {
     // trailing inactive days (the rest of the year) are dropped and padded back on unpack
-    share.hm = [hm.levels.replace(/0+$/, ''), hm.peak_day_index, hm.streak_start_index, hm.streak_end_index, hm.basis === 'tokens' ? 1 : 0, hm.last_day_index];
+    share.hm = [string(hm.levels, 366), hm.peak_day_index, hm.streak_start_index, hm.streak_end_index, hm.basis === 'tokens' ? 1 : 0, hm.last_day_index];
   }
   // what the cards print beyond the headline numbers: dates, accounts, the polite / impatient word counts
   share.xt = [
-    p.meta.first_activity ? p.meta.first_activity.slice(5) : null,
-    p.meta.last_activity ? p.meta.last_activity.slice(5) : null,
+    p.meta.first_activity ? string(p.meta.first_activity, 10).slice(5) : null,
+    p.meta.last_activity ? string(p.meta.last_activity, 10).slice(5) : null,
     h.accounts ?? h.providers,
     h.total_tokens,
-    Math.floor(p.t3_code?.agent_run_hours ?? 0),
+    Math.floor(number(p.t3_code?.agent_run_hours)),
     h.output_tokens ?? 0,
   ];
   // prompts per weekday, Monday first: the weekly clock is exact on a shared link too
@@ -186,7 +226,7 @@ export function packShare(p, { handle = p.handle } = {}) {
   if (cleanHandle(handle)) share.hd = cleanHandle(handle);
   if (p.agent) share.ag = [p.agent.archetype, p.agent.roast];
   if (Array.isArray(p.top_projects_by_tokens)) share.pj = p.top_projects_by_tokens.slice(0, 5).map((x) => [x.project, M(x.total_tokens)]);
-  return share;
+  return canonicalShare(share);
 }
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -194,10 +234,100 @@ const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 function weekdayCounts(w) {
   if (!w || typeof w !== 'object') return null;
   const out = WEEKDAYS.map((d, i) => {
-    const n = Number(Array.isArray(w) ? w[i] : w[d]);
+    const n = number(Array.isArray(w) ? w[i] : w[d]);
     return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
   });
   return out.some((n) => n > 0) ? out : null;
+}
+
+// Both imports and re-shares pass through this allowlist. Copy bounded primitives only.
+const string = (value, limit = 96) => typeof value === 'string' ? value.slice(0, limit) : '';
+const label = (value) => string(value);
+const number = (value) => {
+  const n = typeof value === 'number' || typeof value === 'string' ? Number(value) : 0;
+  return Number.isFinite(n) ? Math.max(-Number.MAX_SAFE_INTEGER, Math.min(Number.MAX_SAFE_INTEGER, n)) : 0;
+};
+const integer = (value, min, max) => Math.max(min, Math.min(max, Math.trunc(number(value))));
+const count = (value) => integer(value, 0, Number.MAX_SAFE_INTEGER);
+const percent = (value) => Math.max(0, Math.min(100, number(value)));
+const list = (value, limit) => Array.isArray(value) ? value.slice(0, limit) : [];
+const tuple = (row, ...fields) => fields.map((field, i) => field(Array.isArray(row) ? row[i] : undefined));
+const rows = (value, count, ...fields) => list(value, count).map((row) => tuple(row, ...fields));
+function date(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const ts = Date.parse(value);
+  return Number.isFinite(ts) && new Date(ts).toISOString().startsWith(value + 'T') ? value : null;
+}
+const month = (value) => integer(value, 1, 12);
+const index = (value) => value == null ? null : integer(value, 0, 365);
+const flag = (value) => Number(value === true || value === 1);
+const languages = new Set(['en', 'es', 'fr', 'de', 'pt', 'it']);
+const word = (row) => Array.isArray(row) && languages.has(row[1]) ? tuple(row, label, label, number) : null;
+
+export function canonicalShare(s) {
+  if (s?.v !== 1) throw new Error('unsupported share payload version');
+  const y = typeof s.y === 'string' && /^\d{4}$/.test(s.y) ? Number(s.y) : s.y;
+  if (!Number.isInteger(y) || y < 2000 || y > 2100) throw new Error('Invalid share year');
+  if (!Array.isArray(s.t) || !Array.isArray(s.e?.r) || !s.e.r.length || !s.k) throw new Error('Invalid share data');
+  const names = list(s.e.n, 7).map(label);
+  const monthDay = (value) => typeof value === 'string' && value.length === 5 && date(`${y}-${value}`) ? value : null;
+  const months = list(s.e.r, 12).map((row) => {
+    const total = s.wx ? count(row?.[0]) : Math.max(0, number(row?.[0]));
+    return [total, ...list(row, names.length + 2).slice(1).map((n) => integer(n, 0, 1000))];
+  });
+  const chapters = rows(s.e.c, 12, month, month, label, percent, percent)
+    .filter(([start, end]) => start <= end && end <= months.length);
+  const axis = (n) => Math.max(-10, Math.min(10, number(n)));
+  const share = {
+    v: 1, y,
+    t: tuple(s.t, number, number, count, count, count, count, count, count, count, percent, count, percent, count, number),
+    p: rows(s.p, 8, label, percent, number, number, label),
+    m: rows(s.m, 8, label, percent, number, label),
+    e: { n: names, r: months, c: chapters },
+    c: tuple(s.c, axis, axis, axis, axis, axis, label, label, label),
+    x: tuple(s.x, number, number, number, percent, number, number, percent, count, count, number),
+    val: rows(s.val, 20, label, label),
+    k: {
+      d: date(s.k.d?.[0]) ? tuple(s.k.d, date, number, percent, label) : null,
+      p: date(s.k.p?.[0]) ? tuple(s.k.p, date, count) : null,
+      s: tuple(s.k.s, count, date, date),
+      l: s.k.l ? tuple(s.k.l, number, number, number, date) : null,
+      h: list(s.k.h, 24).map(count),
+      n: tuple(s.k.n, percent, percent),
+    },
+    o: tuple(s.o, percent, label),
+    ar: label(s.ar),
+  };
+  // Old links omit later fields. Preserve their absence so the viewer's fallbacks still apply.
+  if (Array.isArray(s.xt)) share.xt = tuple(s.xt, monthDay, monthDay, number, number, number, number).slice(0, s.xt.length);
+  if (Array.isArray(s.rf)) {
+    share.rf = tuple(s.rf, (r) => rows(r, 5, label, count), percent, count, count, number, count, count, count, count, count);
+    if (s.rf[10] != null) share.rf.push(count(s.rf[10]));
+  }
+  if (Array.isArray(s.sw)) {
+    const byLang = list(s.sw[4], 6).filter((r) => Array.isArray(r) && languages.has(r[0]))
+      .map(([lang, count, words]) => [lang, number(count), rows(words, 8, label, number)]);
+    share.sw = [number(s.sw[0]), number(s.sw[1]), s.sw[2] == null ? null : number(s.sw[2]), word(s.sw[3]), byLang, word(s.sw[5])];
+  }
+  if (Array.isArray(s.hm)) {
+    const levels = string(s.hm[0], 366).replace(/[^0-4]/g, '0').replace(/0+$/, '');
+    share.hm = [levels, index(s.hm[1]), index(s.hm[2]), index(s.hm[3]), flag(s.hm[4]), index(s.hm[5])];
+  }
+  if (Array.isArray(s.tk)) {
+    const words = (r) => rows(r, 3, label, number);
+    share.tk = tuple(s.tk, count, count, words, words, count, count, count);
+  }
+  if (Array.isArray(s.wx)) {
+    share.wx = tuple(s.wx, label, count, count, count, count, count);
+    if (flag(s.wx[6])) share.wx.push(1, list(s.wx[7], 5).map(label));
+  }
+  const wd = Array.isArray(s.wd) ? weekdayCounts(s.wd) : null;
+  if (wd) share.wd = wd;
+  const handle = cleanHandle(s.hd);
+  if (handle) share.hd = handle;
+  if (Array.isArray(s.ag)) share.ag = [label(s.ag[0]), list(s.ag[1], 3).map((line) => string(line, 320))];
+  if (Array.isArray(s.pj)) share.pj = rows(s.pj, 5, label, number);
+  return share;
 }
 
 function unpackHeatmap(year, [levels, peak, streakStart, streakEnd, tokenBasis, lastDay]) {
@@ -206,7 +336,7 @@ function unpackHeatmap(year, [levels, peak, streakStart, streakEnd, tokenBasis, 
     year,
     days,
     basis: tokenBasis ? 'tokens' : 'prompts',
-    levels: levels.padEnd(days, '0'),
+    levels: levels.slice(0, days).padEnd(days, '0'),
     peak_day_index: peak,
     streak_start_index: streakStart,
     streak_end_index: streakEnd,
@@ -215,8 +345,8 @@ function unpackHeatmap(year, [levels, peak, streakStart, streakEnd, tokenBasis, 
 }
 
 /** Expand a compact share object back into named fields (what the viewer renders). */
-export function unpackShare(s) {
-  if (!s || s.v !== 1) throw new Error('unsupported share payload version');
+export function unpackShare(input) {
+  const s = canonicalShare(input);
   const [tokensM, cost, providers, models, activeDays, streak, prompts, subagents, toolCalls, cacheHit, sessions, estPct, daysInPeriod, outputM] = s.t;
   const series = [...s.e.n, 'Other'];
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -291,7 +421,7 @@ export function unpackShare(s) {
         effective_providers: s.x[9],
       },
     },
-    values: ['command', 'workflow', 'domain', 'loyalty', 'verbosity', 'profanity'].map((key, i) => ({ key, label: s.val[i][0], stat: s.val[i][1] })),
+    values: ['command', 'workflow', 'domain', 'loyalty', 'verbosity', 'profanity'].map((key, i) => ({ key, label: s.val[i]?.[0] ?? '', stat: s.val[i]?.[1] ?? '' })),
     peak_chaos: {
       busiest_token_day: s.k.d && { date: s.k.d[0], tokens: m6(s.k.d[1]), pct_of_year: s.k.d[2], top_model: s.k.d[3] },
       busiest_prompt_day: s.k.p && { date: s.k.p[0], prompts: s.k.p[1] },

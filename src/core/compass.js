@@ -1,4 +1,3 @@
-// GENERATED from src/compass.mjs by scripts/sync-web.mjs. Do not edit: change the source and re-run.
 // Deterministic "AI Spectra": three 2D compasses, six value pills and the uprising survival odds.
 // Every score is a pure function of the aggregate metrics passed in, and every result carries the
 // metrics it was computed from, so each placement can be checked by hand.

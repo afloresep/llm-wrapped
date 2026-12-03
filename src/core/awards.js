@@ -1,4 +1,3 @@
-// GENERATED from src/awards.mjs by scripts/sync-web.mjs. Do not edit: change the source and re-run.
 // The awards card: four awards out of a pool of twenty, picked by how far past the bar each one is.
 // Pure ESM, browser and Node. Reads the full CLI payload, a chat-export payload, or the unpacked
 // share view. Every line of text is built from counts and fixed strings, never from prompt text.
@@ -49,7 +48,7 @@ const MIN_PROMPTS_PER_LANGUAGE = 3;
 
 /** Prompts and swears per language -> the loud one and the restrained one, or null. */
 function bilingualPair(p) {
-  const prompts = {};
+  const prompts = Object.create(null);
   const lang = p.prompt_audit?.language;
   if (lang && (lang.english != null || lang.spanish != null)) {
     const mixed = num(lang.mixed_en_es);
@@ -60,13 +59,13 @@ function bilingualPair(p) {
     prompts.es = num(p.talk.spanish_prompts);
     prompts.en = Math.max(num(p.talk.prompts_audited) - prompts.es, 0);
   }
-  const swears = {};
+  const swears = Object.create(null);
   const byLanguage = p.prompt_audit?.swears?.total_by_language;
   if (byLanguage) for (const [k, v] of Object.entries(byLanguage)) swears[k] = num(v);
   else for (const row of p.swear_jar?.by_lang ?? []) swears[row.lang] = num(row.count);
 
   const used = Object.keys(prompts)
-    .filter((k) => LANGUAGES[k] && prompts[k] >= MIN_PROMPTS_PER_LANGUAGE)
+    .filter((k) => Object.hasOwn(LANGUAGES, k) && prompts[k] >= MIN_PROMPTS_PER_LANGUAGE)
     .map((k) => ({ lang: k, code: LANGUAGES[k][0], name: LANGUAGES[k][1], prompts: prompts[k], swears: swears[k] ?? 0 }));
   if (used.length < 2) return null;
   const loud = used.reduce((a, b) => (b.swears > a.swears ? b : a));

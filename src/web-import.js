@@ -1,7 +1,7 @@
 // Import without the CLI: a ChatGPT or Claude.ai data export (conversations.json, or the .zip it
 // comes in), or a payload written by `npx llm-wrapped --json`. Everything is parsed in this tab.
 // Prompt text is scanned in memory with the same fixed word lists as the CLI and only counts are kept.
-import { packShare, unpackShare } from './hash.js';
+import { canonicalShare, packShare, unpackShare } from './hash.js';
 import { promptStats, promptAudit, findMetaPrompts } from './core/prompts.js';
 import { buildCompass, buildValues, survivalOdds } from './core/compass.js';
 import { buildEras } from './core/eras.js';
@@ -9,12 +9,19 @@ import { buildHeatmap } from './core/heatmap.js';
 import { longestStreak, localDay, dayDiff, normModel, prettyModel, activeHours } from './core/util.js';
 
 // ───────────────────────────── zip (central directory + inflate) ─────────────────────────────
+const MAX_FILE = 100 * 1024 * 1024;
+const MAX_TEXT = 150 * 1024 * 1024;
+function checkFile(blob) {
+  if (blob.size > MAX_FILE) throw new Error('File exceeds the 100 MB import limit.');
+}
+
 const SIG_EOCD = 0x06054b50, SIG_EOCD64 = 0x06064b50, SIG_LOC64 = 0x07064b50, SIG_CD = 0x02014b50, SIG_LOCAL = 0x04034b50;
 const view = async (blob, start, end) => new DataView(await blob.slice(start, end).arrayBuffer());
 const u64 = (dv, at) => Number(dv.getBigUint64(at, true));
 
 /** @returns {Promise<{name: string, method: number, compressedSize: number, size: number, offset: number}[]>} */
 export async function listZip(blob) {
+  checkFile(blob);
   const tailStart = Math.max(0, blob.size - 65_557);
   const tail = await view(blob, tailStart, blob.size);
   let at = -1;
@@ -30,6 +37,7 @@ export async function listZip(blob) {
     cdSize = u64(end64, 40);
     cdOffset = u64(end64, 48);
   }
+  if (count * 46 > cdSize || cdOffset + cdSize > blob.size) throw new Error('Invalid zip directory size');
   const cd = await view(blob, cdOffset, cdOffset + cdSize);
   const utf8 = new TextDecoder();
   const entries = [];
@@ -57,14 +65,38 @@ export async function listZip(blob) {
 }
 
 /** Decompressed text of one zip entry (stored or deflate). */
-export async function readZipText(blob, entry) {
+export async function readZipText(blob, entry, remaining = MAX_TEXT) {
+  checkFile(blob);
+  if (entry.size > remaining) throw new Error('Zip exceeds the uncompressed text limit.');
   const head = await view(blob, entry.offset, entry.offset + 30);
   if (head.getUint32(0, true) !== SIG_LOCAL) throw new Error('corrupt zip (bad file header)');
   const start = entry.offset + 30 + head.getUint16(26, true) + head.getUint16(28, true);
   const data = blob.slice(start, start + entry.compressedSize);
-  if (entry.method === 0) return data.text();
-  if (entry.method !== 8) throw new Error(`unsupported zip compression (method ${entry.method})`);
-  return new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  if (data.size !== entry.compressedSize) throw new Error('Invalid zip entry size');
+  let stream = data.stream();
+  if (entry.method === 8) stream = stream.pipeThrough(new DecompressionStream('deflate-raw'));
+  else if (entry.method !== 0) throw new Error(`unsupported zip compression (method ${entry.method})`);
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  const parts = [];
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > remaining || size > entry.size) {
+        await reader.cancel();
+        throw new Error('Zip exceeds its uncompressed size limit.');
+      }
+      parts.push(decoder.decode(value, { stream: true }));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (size !== entry.size) throw new Error('Invalid uncompressed zip size');
+  parts.push(decoder.decode());
+  return parts.join('');
 }
 
 // ───────────────────────────── export formats ─────────────────────────────
@@ -338,12 +370,33 @@ function parseLoose(text) {
   try {
     return JSON.parse(text);
   } catch { /* repaired below */ }
-  const repaired = text
-    .replace(/[“”„″]/g, '"') // curly double quotes
-    .replace(/[‘’]/g, "'")
-    .replace(/[   ﻿​]/g, ' ') // no-break and zero-width spaces
-    .replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, str) => str ?? '') // comments, outside strings
-    .replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (m, str, close) => str ?? close); // trailing commas, outside strings
+  const normalized = text.replace(/[“”„″]/g, '"').replace(/[‘’]/g, "'").replace(/[   ﻿​]/g, ' ');
+  const parts = [];
+  let pendingComma = -1;
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    if (ch === '"') {
+      const start = i;
+      while (++i < normalized.length && normalized[i] !== '"') {
+        if (normalized[i] === '\\') i++;
+      }
+      if (i >= normalized.length) return undefined;
+      parts.push(normalized.slice(start, i + 1));
+      pendingComma = -1;
+    } else if (normalized.startsWith('//', i)) {
+      const end = normalized.indexOf('\n', i + 2);
+      i = end < 0 ? normalized.length : end - 1;
+    } else if (normalized.startsWith('/*', i)) {
+      const end = normalized.indexOf('*/', i + 2);
+      if (end < 0) return undefined;
+      i = end + 1;
+    } else {
+      if (pendingComma >= 0 && (ch === '}' || ch === ']')) parts[pendingComma] = '';
+      if (!/\s/.test(ch)) pendingComma = ch === ',' ? parts.length : -1;
+      parts.push(ch);
+    }
+  }
+  const repaired = parts.join('');
   try {
     return JSON.parse(repaired);
   } catch {
@@ -351,37 +404,56 @@ function parseLoose(text) {
   }
 }
 
-/** Every balanced {...} in a text, outermost first, skipping braces inside JSON strings. */
+/** Index paired braces once, so stray openings in surrounding prose cannot hide a complete block. */
 function* braceBlocks(text) {
-  for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
-    let depth = 0, inString = false;
-    for (let i = start; i < text.length; i++) {
-      const ch = text[i];
-      if (inString) {
-        if (ch === '\\') i++;
-        else if (ch === '"') inString = false;
-      } else if (ch === '"') inString = true;
-      else if (ch === '{') depth++;
-      else if (ch === '}' && --depth === 0) {
-        yield text.slice(start, i + 1);
-        break;
-      }
+  const stack = [];
+  const ends = new Uint32Array(text.length);
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inString = false;
+    } else if (ch === '{') stack.push(i);
+    else if (stack.length && ch === '"') inString = true;
+    else if (stack.length && ch === '}') ends[stack.pop()] = i + 1;
+  }
+  for (let i = 0; i < ends.length; i++) {
+    if (!ends[i]) continue;
+    yield text.slice(i, ends[i]);
+    i = ends[i] - 1;
+  }
+}
+
+function nestedReply(root) {
+  const pending = [root];
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== 'object') continue;
+    if (looksLikeReply(value)) return value;
+    for (const child of Object.values(value).reverse()) {
+      if (child && typeof child === 'object') pending.push(child);
     }
   }
+  return null;
 }
 
 /** The reply object inside whatever was pasted: a code fence, prose around it, or bare JSON. */
 export function extractReplyJson(text) {
-  const raw = String(text ?? '');
-  const candidates = [];
-  for (const m of raw.matchAll(/```[a-zA-Z0-9_-]*[ \t]*\r?\n?([\s\S]*?)```/g)) candidates.push(m[1]);
-  candidates.push(raw);
-  for (const chunk of candidates) {
-    const direct = parseLoose(chunk.trim());
-    if (looksLikeReply(direct)) return direct;
+  const raw = typeof text === 'string' ? text : '';
+  if (raw.length > 200_000) throw new Error('Reply exceeds the 200,000 character limit.');
+  const chunks = raw.split('```');
+  // Prefer complete fenced replies. A language tag is simply prose before the opening brace.
+  const candidates = chunks.filter((_, i) => i % 2 === 1 && i < chunks.length - 1);
+  for (const chunk of [...candidates, raw]) {
+    const trimmed = chunk.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      const direct = nestedReply(parseLoose(trimmed));
+      if (direct) return direct;
+    }
     for (const block of braceBlocks(chunk)) {
-      const value = parseLoose(block);
-      if (looksLikeReply(value)) return value;
+      const reply = nestedReply(parseLoose(block));
+      if (reply) return reply;
     }
   }
   return null;
@@ -618,7 +690,7 @@ export function importJson(value, options = {}) {
   const kind = detectFormat(value);
   if (!kind) throw new Error('This is not a ChatGPT or Claude export, nor an llm-wrapped payload. Expected conversations.json.');
   let share;
-  if (kind === 'share') share = value;
+  if (kind === 'share') share = canonicalShare(value);
   else if (kind === 'payload') share = packShare(value, { handle: options.handle ?? value.handle });
   else {
     const list = Array.isArray(value) ? value : value.conversations;
@@ -631,6 +703,7 @@ const CONVERSATIONS = /(^|\/)conversations(-\d+)?\.json$/i;
 
 /** A File or Blob: .json, or the export .zip (conversations.json is found inside, split files are merged). */
 export async function importFile(file, options = {}) {
+  checkFile(file);
   const magic = new Uint8Array(await file.slice(0, 4).arrayBuffer());
   const isZip = magic[0] === 0x50 && magic[1] === 0x4b && (magic[2] === 3 || magic[2] === 5);
   if (!isZip) {
@@ -645,12 +718,15 @@ export async function importFile(file, options = {}) {
   const entries = (await listZip(file)).filter((e) => CONVERSATIONS.test(e.name)).sort((a, b) => a.name.length - b.name.length || (a.name < b.name ? -1 : 1));
   if (!entries.length) throw new Error('No conversations.json inside this zip. Use the data export from ChatGPT or Claude settings.');
   const depth = entries[0].name.split('/').length;
+  let remaining = MAX_TEXT;
   let merged = null;
   for (const e of entries.filter((x) => x.name.split('/').length === depth)) {
-    const value = JSON.parse(await readZipText(file, e));
+    const value = JSON.parse(await readZipText(file, e, remaining));
+    remaining -= e.size; // verified against the actual stream length
     const list = Array.isArray(value) ? value : value?.conversations;
     if (!Array.isArray(list)) continue;
-    merged = merged ? merged.concat(list) : list;
+    merged ??= [];
+    for (const item of list) merged.push(item);
   }
   if (!merged) throw new Error('conversations.json in this zip has an unexpected shape.');
   return importJson(merged, options);

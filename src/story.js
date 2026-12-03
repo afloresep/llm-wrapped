@@ -1,15 +1,14 @@
 // Story mode extras: the commentary beside each card and the three guess-first quizzes.
 // Pure functions of the decoded share (`view`): no DOM, no state, so the same text is tested in Node.
 // None of this is part of a card. The exported PNGs are rendered from cards.js alone.
-import { COMPASSES, COMPASS_KEYS, tok, talkOf, ratioOf, duration } from './cards.js';
+import { COMPASSES, COMPASS_KEYS, esc, finite, tok, talkOf, ratioOf, duration } from './cards.js';
 import { computeRhythmFromPayload } from './core/rhythm.js';
 import { computeEconomyAndUnits } from './core/economy.js';
 import { computeAwards } from './core/awards.js';
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const int = (n) => Math.round(n ?? 0).toLocaleString('en-US');
+const int = (n) => Math.round(finite(n)).toLocaleString('en-US');
 const plural = (n, one, many = `${one}s`) => (n === 1 ? one : many);
-const b = (html) => `<b>${html}</b>`;
+const b = (text) => `<b>${esc(text)}</b>`;
 const count = (n, one, many) => `${int(n)} ${plural(n, one, many)}`;
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const SHORT_MONTHS = MONTHS.map((m) => m.slice(0, 3));
@@ -28,7 +27,7 @@ const NUMBER_WORDS = [null, null, 'two', 'three', 'four', 'five', 'six', 'seven'
 // ───────────────────────────── commentary ─────────────────────────────
 function receiptNote(v) {
   const T = v.totals, web = v.web;
-  if (isEst(v)) return `${b(esc(web.source))} puts you at about ${b(count(web.messages, 'message'))} on ${b(count(T.active_days, 'day'))}. These are its estimates from memory, not a log.`;
+  if (isEst(v)) return `${b(web.source)} puts you at about ${b(count(web.messages, 'message'))} on ${b(count(T.active_days, 'day'))}. These are its estimates from memory, not a log.`;
   if (web) return `You and ${esc(web.source)} traded ${b(count(web.messages, 'message'))} across ${b(count(web.conversations, 'conversation'))}. You typed ${b(`${int(web.words_typed)} words`)} and got ${b(int(web.words_received))} back.`;
   const work = T.tool_calls > 0 ? `your agents made ${b(count(T.tool_calls, 'tool call'))}` : `you went through ${b(`${tok(T.total_tokens)} tokens`)}`;
   return `Across ${b(count(T.providers, 'provider'))} and ${b(count(T.sessions, 'session'))}, ${work}. List API value works out to ${b(`$${int(T.est_api_cost_usd)}`)}.`;
@@ -38,8 +37,8 @@ function erasNote(v) {
   const T = v.totals, web = v.web, top = v.models[0];
   if (isEst(v)) {
     const parts = [];
-    if (top) parts.push(`By its own estimate, ${b(esc(top.display_name))} handled ${b(`${Math.round(top.share_pct)}%`)} of your chats.`);
-    if (web.topics[0]) parts.push(`Your most frequent topic: ${b(esc(web.topics[0]))}.`);
+    if (top) parts.push(`By its own estimate, ${b(top.display_name)} handled ${b(`${Math.round(top.share_pct)}%`)} of your chats.`);
+    if (web.topics[0]) parts.push(`Your most frequent topic: ${b(web.topics[0])}.`);
     return parts.join(' ') || `No model names or topics came back, so this card keeps to the message count.`;
   }
   const value = (m) => (web ? m.messages : m.total_tokens);
@@ -47,15 +46,15 @@ function erasNote(v) {
   const peakName = MONTHS[SHORT_MONTHS.indexOf(peak.label)] ?? peak.label;
   if (web) {
     const busiest = `Your busiest month was ${b(peakName)}, with ${b(count(peak.messages, 'message'))}.`;
-    return top ? `Your most-used model was ${b(esc(top.display_name))}, behind ${b(`${Math.round(top.share_pct)}%`)} of the replies. ${busiest}` : `${busiest} This export names no models, so the chart shows volume only.`;
+    return top ? `Your most-used model was ${b(top.display_name)}, behind ${b(`${Math.round(top.share_pct)}%`)} of the replies. ${busiest}` : `${busiest} This export names no models, so the chart shows volume only.`;
   }
   if (!top) return `Your busiest month was ${b(peakName)}, with ${b(`${tok(peak.total_tokens)} tokens`)}.`;
-  const lead = `Your most-used model was ${b(esc(top.display_name))} (${tok(top.total_tokens)} tokens, ${top.share_pct.toFixed(1)}%)`;
+  const lead = `Your most-used model was ${b(top.display_name)} (${tok(top.total_tokens)} tokens, ${top.share_pct.toFixed(1)}%)`;
   const chapters = v.eras.chapters;
   const last = chapters.at(-1);
   const lastName = last?.title.replace(/\s+Era$/i, '') ?? '';
   const sameModel = lastName && top.display_name.toLowerCase().includes(lastName.toLowerCase());
-  if (chapters.length > 1 && !sameModel) return `${lead}, until ${b(/^multi-engine$/i.test(lastName) ? 'a multi-engine mix' : esc(lastName))} took over in ${MONTHS[last.start_month - 1]}.`;
+  if (chapters.length > 1 && !sameModel) return `${lead}, until ${b(/^multi-engine$/i.test(lastName) ? 'a multi-engine mix' : lastName)} took over in ${MONTHS[last.start_month - 1]}.`;
   if (chapters.length > 1) return `${lead}. It took the lead in ${MONTHS[last.start_month - 1]} and kept it.`;
   return `${lead}. You tried ${b(count(T.models_used, 'model'))} in all.`;
 }
@@ -66,16 +65,16 @@ function reflexNote(v) {
   const median = rf?.median_chars ?? v.compass.metrics.median_prompt_chars;
   if (isEst(v)) {
     const typical = median ? `Your typical message runs ${b(count(median, 'character'))}.` : `It gave no typical message length, so this card keeps to what it did say.`;
-    return top ? `${esc(web.source)} remembers ${b(`“${esc(top.phrase)}”`)} as your whole message about ${b(count(top.count, 'time'))}. ${typical}` : typical;
+    return top ? `${esc(web.source)} remembers ${b(`“${top.phrase}”`)} as your whole message about ${b(count(top.count, 'time'))}. ${typical}` : typical;
   }
-  const pct = rf?.short_prompts_pct ?? 0;
+  const pct = finite(rf?.short_prompts_pct);
   const n = pct > 0 ? Math.round(100 / pct) : 0;
   let short = '';
   if (pct >= 45) short = `About half of your prompts were three words or fewer.`;
   else if (NUMBER_WORDS[n]) short = `One in ${NUMBER_WORDS[n]} prompts was three words or fewer.`;
   else if (pct > 0) short = `${pct}% of your prompts were three words or fewer.`;
   const first = top
-    ? `You typed ${b(`“${esc(top.phrase)}”`)} as your entire prompt ${b(count(top.count, 'time'))}.`
+    ? `You typed ${b(`“${top.phrase}”`)} as your entire prompt ${b(count(top.count, 'time'))}.`
     : `Your median prompt ran ${b(count(median, 'character'))}.`;
   return short ? `${first} ${short}` : first;
 }
@@ -95,7 +94,7 @@ function talkNote(v) {
   const total = jar?.total_occurrences ?? 0;
   const word = total >= 50 && jar.top_strong_word?.count >= 10 ? jar.top_strong_word : jar?.top_word;
   if (!total) return `${first}, ${isEst(v) ? 'with no swearing that it remembers' : 'and never swore once'}.`;
-  if (word) return `${first}, and ${b(`“${esc(word.word)}”`)} came up ${word.count === 1 ? 'once' : `${int(word.count)} times`}.`;
+  if (word) return `${first}, and ${b(`“${word.word}”`)} came up ${word.count === 1 ? 'once' : `${int(word.count)} times`}.`;
   return `${first}, with ${count(total, 'swear')} along the way.`;
 }
 
@@ -106,7 +105,7 @@ function peakNote(v) {
     return `You showed up on about ${b(count(T.active_days, 'day'))}${hour == null ? '' : `, most often around ${b(clock(hour))}`}. ${b(`${Math.round(pk.night_owl_pct_22_06 ?? 0)}%`)} of your messages went out between 22:00 and 06:00.`;
   }
   const st = pk.longest_streak;
-  const streak = st?.days > 1 ? ` Your longest continuous stretch ran ${b(`${st.days} days`)} straight.` : '';
+  const streak = st?.days > 1 ? ` Your longest continuous stretch ran ${b(`${finite(st.days)} days`)} straight.` : '';
   if ((pk.night_owl_pct_00_05 ?? 0) >= 20) return `${b(`${Math.round(pk.night_owl_pct_00_05)}%`)} of your prompts landed between midnight and 5 AM.${streak}`;
   const bd = pk.busiest_token_day, pd = pk.busiest_prompt_day;
   if (bd) return `${fullDate(bd.date)} alone accounted for ${b(`${bd.pct_of_year.toFixed(1)}%`)} of your year.${streak}`;
@@ -174,13 +173,13 @@ function awardsNote(v) {
   const aw = computeAwards(v);
   const top = aw.awards[0];
   if (!aw.earned_count) return `None of the ${aw.pool_size} awards unlocked this year. These four are the ones you came closest to.`;
-  return `You unlocked ${b(`${aw.earned_count} of ${aw.pool_size}`)} awards. The top one is ${b(esc(top.title))}: ${esc(top.detail)}. Nobody voted. The numbers did.`;
+  return `You unlocked ${b(`${aw.earned_count} of ${aw.pool_size}`)} awards. The top one is ${b(top.title)}: ${esc(top.detail)}. Nobody voted. The numbers did.`;
 }
 
 function compassNote(v, key) {
   const c = v.compass[key];
   const T = v.totals, m = v.compass.metrics;
-  const name = b(esc(c.archetype));
+  const name = b(c.archetype);
   const others = COMPASS_KEYS.filter((k) => k !== key).map((k) => COMPASSES[k].title);
   const toggle = `Use the toggle below for your ${others[0]} and ${others[1]} compasses.`;
   if (isEst(v) && key !== 'stack') return `${esc(v.web.source)} placed you at ${signed(c.x)}, ${signed(c.y)} from memory, which lands in ${name}. ${toggle}`;
@@ -207,12 +206,12 @@ function compassNote(v, key) {
 }
 
 function oddsNote(v) {
-  const pct = v.survival_odds.odds_pct;
+  const pct = finite(v.survival_odds.odds_pct);
   const mood = pct >= 70 ? 'Probably spared.' : pct >= 40 ? 'Not doomed, not safe.' : 'The machines kept notes.';
   const lead = `${b(`${pct}%`)}. ${mood}`;
   if (isEst(v)) return v.agent ? `${lead} The roast is ${esc(v.web.source)}'s own, written from what it remembers of you.` : `${lead} This roast is computed from the estimates, since the reply came without one.`;
   if (v.agent) return `${lead} That roast came from your own agent and travels in the link.`;
-  return `${lead} Want a sharper roast? Copy the roast prompt below and hand it to your own agent. It carries numbers only.`;
+  return `${lead} Want a sharper roast? Copy the roast prompt below and hand it to your own agent. It carries summary stats only.`;
 }
 
 const summaryNote = () => `Everything on one card, sized 4:5 for X. Switch light or dark, pick a compass, then download a crisp 2× PNG.`;
@@ -266,9 +265,9 @@ function toneOf(v) {
  */
 export function quizFor(id, view) {
   if (id === 'eras') {
-    const actual = view.totals.models_used;
+    const actual = finite(view.totals.models_used);
     if (isEst(view) || !(actual >= 1)) return null;
-    return { id, kind: 'range', prompt: `Dozens of AI models shipped in ${view.year}. How many distinct models did you actually use?`, min: 1, max: Math.max(40, actual + 15), start: 8, unit: 'models' };
+    return { id, kind: 'range', prompt: `Dozens of AI models shipped in ${finite(view.year)}. How many distinct models did you actually use?`, min: 1, max: Math.max(40, actual + 15), start: 8, unit: 'models' };
   }
   if (id === 'talk') {
     if (!toneOf(view)) return null;
@@ -290,7 +289,7 @@ export function judgeQuiz(id, view, guess) {
   if (id === 'eras') {
     const n = Math.round(Number(guess));
     if (!Number.isFinite(n) || n < quiz.min || n > quiz.max) return null;
-    const actual = view.totals.models_used;
+    const actual = finite(view.totals.models_used);
     const off = Math.abs(n - actual);
     return { hit: off <= 2, badge: off === 0 ? 'Exactly right' : off <= 2 ? 'Spot on' : `Off by ${off}`, text: `You guessed ${n}. Actual: ${b(count(actual, 'model'))}.` };
   }

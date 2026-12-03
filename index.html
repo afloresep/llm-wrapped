@@ -2,6 +2,7 @@
 <html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>LLM Wrapped</title>
 <meta name="description" content="Your year with AI on twelve cards. Computed on your machine, carried in the URL fragment, never uploaded.">
@@ -11,10 +12,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23182952'/%3E%3Cpath d='M16 5v22M5 16h22' stroke='%23F6F4EE' stroke-width='1.6'/%3E%3Ccircle cx='11' cy='10' r='3.6' fill='%23F6F4EE'/%3E%3C/svg%3E">
 <link rel="preload" href="fonts/archivo-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="styles.css">
-<script>
-// theme before first paint; the card theme follows the page theme
-try { if (/(?:^|[#&])theme=dark\b/.test(location.hash) || (!/(?:^|[#&])theme=light\b/.test(location.hash) && localStorage.getItem('llm-wrapped-theme') === 'dark')) document.documentElement.dataset.theme = 'dark'; } catch (e) {}
-</script>
+<script src="src/boot.js"></script>
 </head>
 <body>
 <a class="skip" href="#app">Skip to the cards</a>
@@ -183,9 +181,6 @@ try { if (/(?:^|[#&])theme=dark\b/.test(location.hash) || (!/(?:^|[#&])theme=lig
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <input id="file" type="file" accept=".json,.zip,application/json,application/zip" hidden>
 
-<script>
-if (location.protocol === 'file:') document.getElementById('file-note').hidden = false;
-</script>
 <script type="module" src="src/main.js"></script>
 </body>
 </html>

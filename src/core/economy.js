@@ -1,4 +1,3 @@
-// GENERATED from src/economy.mjs by scripts/sync-web.mjs. Do not edit: change the source and re-run.
 // The "who talked more" card and the "real-world units" card.
 // Pure ESM with no imports: the same file runs in Node and in the browser.
 // Reads the full CLI payload, a chat-export payload, or the unpacked share view.

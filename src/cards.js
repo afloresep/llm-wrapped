@@ -56,9 +56,13 @@ export const COMPASSES = {
 const CMD = 'npx llm-wrapped';
 
 // ───────────────────────────── formatting ─────────────────────────────
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const int = (n) => Math.round(n ?? 0).toLocaleString('en-US');
-const r1 = (n) => +n.toFixed(1);
+export const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/=/g, '&#61;');
+export function finite(value) {
+  const n = typeof value === 'number' || typeof value === 'string' ? Number(value) : 0;
+  return Number.isFinite(n) ? n : 0;
+}
+const int = (n) => Math.round(finite(n)).toLocaleString('en-US');
+const r1 = (n) => +finite(n).toFixed(1);
 const signed = (n) => `${n < 0 ? '−' : '+'}${Math.abs(n).toFixed(1)}`;
 const coords = (pt) => `${signed(pt.x)}, ${signed(pt.y)}`;
 const plural = (n, one, many = `${one}s`) => (n === 1 ? one : many);
@@ -88,7 +92,7 @@ const fit = (html, width, cls = '') => `<span class="fit${cls ? ` ${cls}` : ''}"
 /** Card footer. Estimates say so on every card, next to the handle. */
 function sig(v, o, room = 200) {
   const handle = handleOf(v, o);
-  const who = isEst(v) ? fit(`${MEMORY_NOTE}${handle ? ` · ${esc(handle)}` : ''}`, room) : esc(handle ?? `LLM Wrapped ${v.year}`);
+  const who = isEst(v) ? fit(`${MEMORY_NOTE}${handle ? ` · ${esc(handle)}` : ''}`, room) : esc(handle ?? `LLM Wrapped ${finite(v.year)}`);
   return `<footer class="sig"><code>${CMD}</code><span>${who}</span></footer>`;
 }
 /**
@@ -116,7 +120,7 @@ const peakHourOf = (v) => {
   return max > 0 ? hours.indexOf(max) : null;
 };
 const clock = (h) => `${String(h).padStart(2, '0')}:00`;
-const periodLine = (v) => (v.period?.first_activity && v.period?.last_activity ? `${day(v.period.first_activity)} – ${day(v.period.last_activity)}` : String(v.year));
+const periodLine = (v) => (v.period?.first_activity && v.period?.last_activity ? `${day(v.period.first_activity)} – ${day(v.period.last_activity)}` : String(finite(v.year)));
 
 const ARROW = '<svg class="arr" viewBox="0 0 16 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="to"><path d="M1 5h13.5M10.5 1l4 4-4 4"/></svg>';
 
@@ -178,7 +182,7 @@ function cardReceipt(v, o) {
   const T = v.totals;
   const web = v.web;
   const handle = handleOf(v, o);
-  const dates = v.period?.first_activity ? `${periodLine(v)}, ${v.year}` : String(v.year);
+  const dates = v.period?.first_activity ? `${periodLine(v)}, ${finite(v.year)}` : String(finite(v.year));
   let head, table, totals, counts, digits;
   if (isEst(v)) {
     // an estimate has no word counts and no conversation list: models, three numbers, topics
@@ -205,7 +209,7 @@ ${topics.map((t, i) => `<tr><th scope="row">${esc(t)}</th><td>${i + 1}</td></tr>
 </tbody>
 </table>`
       : '';
-    digits = String(web.messages);
+    digits = String(Math.max(0, Math.round(finite(web.messages))));
   } else if (web) {
     head = `${esc(web.source)} export · ${int(web.conversations)} ${plural(web.conversations, 'conversation')}`;
     table = `<table>
@@ -225,7 +229,7 @@ ${topics.map((t, i) => `<tr><th scope="row">${esc(t)}</th><td>${i + 1}</td></tr>
 <div><dt>Active days</dt><dd>${int(T.active_days)}</dd></div>
 <div><dt>Longest streak</dt><dd>${int(T.longest_streak_days)} ${plural(T.longest_streak_days, 'day')}</dd></div>
 </dl>`;
-    digits = String(web.messages);
+    digits = String(Math.max(0, Math.round(finite(web.messages))));
   } else {
     // one to five lines; a longer tail is folded into "Other"
     const rows = v.providers.slice(0, 5).map((p) => ({ ...p }));
@@ -236,8 +240,8 @@ ${topics.map((t, i) => `<tr><th scope="row">${esc(t)}</th><td>${i + 1}</td></tr>
       last.cost_usd += extra.cost_usd;
     }
     head = T.accounts > T.providers
-      ? `${T.providers} ${plural(T.providers, 'provider')} · ${T.accounts} accounts merged`
-      : `${T.providers} ${plural(T.providers, 'provider')} · ${T.models_used} ${plural(T.models_used, 'model')}`;
+      ? `${finite(T.providers)} ${plural(T.providers, 'provider')} · ${finite(T.accounts)} accounts merged`
+      : `${finite(T.providers)} ${plural(T.providers, 'provider')} · ${finite(T.models_used)} ${plural(T.models_used, 'model')}`;
     table = `<table>
 <thead><tr><th scope="col">Provider</th><th scope="col">Tokens</th><th scope="col">List USD</th></tr></thead>
 <tbody>
@@ -256,10 +260,11 @@ ${rows.map((p) => `<tr><th scope="row">${esc(p.label)}</th><td>${tok(p.total_tok
 </dl>`;
     digits = String(Math.round(T.total_tokens_exact));
   }
+  digits = digits.replace(/[^0-9]/g, '').slice(0, 24);
   const kind = isEst(v) ? 'Activity summary' : web ? 'Message receipt' : 'Compute receipt';
   return `<article class="aw-card c-receipt" aria-label="${kind}">
 <div class="paper-wrap"><div class="paper" style="clip-path:polygon(${receiptEdge()})">
-<h2>LLM Wrapped ${v.year}</h2>
+<h2>LLM Wrapped ${finite(v.year)}</h2>
 <p class="r-center">${kind}</p>
 <p class="r-center">${dates}</p>
 <p class="r-center">${head}</p>
@@ -329,7 +334,7 @@ function erasChart(v) {
   const notes = chapters.length > 1 || (chapters.length === 1 && layers.length > 1) ? chapters : [];
   let k = (base - head) / max;
   notes.forEach((c, i) => { k = Math.min(k, (base - 25 - 20 * (notes.length - 1 - i)) / totals[c.peak]); });
-  const xs = months.map((_, i) => r1(x0 + (i * (x1 - x0)) / (n - 1)));
+  const xs = months.map((_, i) => r1(x0 + (i * (x1 - x0)) / Math.max(1, n - 1)));
   const bounds = Array.from({ length: layers.length + 1 }, () => []);
   months.forEach((_, i) => {
     let y = base;
@@ -367,13 +372,13 @@ function erasChart(v) {
       + `<path d="M${r1(x - 3)},${r1(y - 3.5)}H${x}V${r1(t - 4.5)}" stroke="var(--ink)" stroke-width="1" fill="none"/><circle cx="${x}" cy="${t}" r="2.4" fill="var(--paper)" stroke="var(--ink)" stroke-width="1.2"/>`;
   }).join('\n');
   const peakIndex = totals.indexOf(max);
-  return `<svg class="eras" viewBox="0 0 ${W} ${Hh}" width="${W}" height="${Hh}" role="img" aria-label="${isWeb(v) ? 'Messages' : 'Tokens'} per month, January to December ${v.year}. Peak month ${months[peakIndex].label}.">
+  return `<svg class="eras" viewBox="0 0 ${W} ${Hh}" width="${W}" height="${Hh}" role="img" aria-label="${isWeb(v) ? 'Messages' : 'Tokens'} per month, January to December ${finite(v.year)}. Peak month ${esc(months[peakIndex].label)}.">
 ${rules.join('\n')}
 ${layers.map((l, j) => `<path d="${area(bounds[j], bounds[j + 1])}" fill="${l.colour}" stroke="var(--paper)" stroke-width=".8" stroke-linejoin="round"/>`).join('\n')}
 ${ruleLabels.join('')}
 <path d="M0,${base}H${W}" stroke="var(--ink)" stroke-width="1" fill="none"/>
 ${noteSvg}
-${months.map((m, i) => `<text x="${xs[i]}" y="${base + 14.5}" text-anchor="middle" font-size="10" font-weight="500" fill="var(--muted)">${m.label}</text>`).join('')}
+${months.map((m, i) => `<text x="${xs[i]}" y="${base + 14.5}" text-anchor="middle" font-size="10" font-weight="500" fill="var(--muted)">${esc(m.label)}</text>`).join('')}
 </svg>`;
 }
 
@@ -382,7 +387,7 @@ function cardMix(v, o) {
   const web = v.web;
   const T = v.totals;
   const models = v.models.slice(0, 5), topics = web.topics.slice(0, 5);
-  const title = models.length ? `${v.year} model mix` : topics.length ? `${v.year} by topic` : `${v.year} in chats`;
+  const title = models.length ? `${finite(v.year)} model mix` : topics.length ? `${finite(v.year)} by topic` : `${finite(v.year)} in chats`;
   const mix = models.length
     ? `<ul class="mix">
 ${models.map((m, i) => `<li><b>${esc(m.display_name)}</b><span>${Math.round(m.share_pct)}%</span><i><u style="width:${Math.max(2, Math.min(100, m.share_pct)).toFixed(1)}%;background:var(--s${i})"></u></i></li>`).join('\n')}
@@ -411,10 +416,10 @@ function cardEras(v, o) {
   const { legend, value, named } = eraSeries(v);
   const peak = v.eras.months.reduce((a, m) => (value(m) > value(a) ? m : a), v.eras.months[0]);
   const T = v.totals;
-  const title = named.length ? `${v.year} model eras` : `${v.year} by month`;
+  const title = named.length ? `${finite(v.year)} model eras` : `${finite(v.year)} by month`;
   const stat = web
     ? `${int(web.messages)} messages in ${int(web.conversations)} ${plural(web.conversations, 'chat')}.`
-    : `${T.models_used} ${plural(T.models_used, 'model')} across ${T.providers} ${plural(T.providers, 'provider')}.`;
+    : `${finite(T.models_used)} ${plural(T.models_used, 'model')} across ${finite(T.providers)} ${plural(T.providers, 'provider')}.`;
   const cap = `Peak month: ${peak.label} · ${web ? `${int(peak.messages)} messages` : `${tok(peak.total_tokens)} tokens`}`;
   return `<article class="aw-card c-eras" aria-label="${esc(title)}">
 <h2>${esc(title)}</h2>
@@ -501,7 +506,7 @@ function swearJar(v) {
   const hits = swearsByLang(v);
   const total = jar?.total_occurrences ?? 0;
   const zero = LANGS.filter((l) => !hits.some((h) => h.lang === l));
-  const up = (l) => l.toUpperCase();
+  const up = (l) => esc(l.toUpperCase());
   const est = isEst(v);
   const unlisted = est ? 'from memory' : 'listed words';
   if (!total) {
@@ -512,7 +517,7 @@ function swearJar(v) {
   }
   // a rate alone is not enough: one swear in twenty prompts is not a habit
   const heavy = total >= 50 || ((jar.swear_rate_pct ?? 0) >= 3 && total >= 10);
-  if (heavy) {
+  if (heavy && (jar.top_word || jar.top_strong_word?.count >= 10)) {
     const star = jar.top_strong_word && jar.top_strong_word.count >= 10 ? jar.top_strong_word : jar.top_word;
     const shown = hits.slice(0, 3);
     return `<div class="jar-head"><h3>Swear jar</h3>${jar.one_every_n_prompts ? `<p>1 every <b>${int(jar.one_every_n_prompts)}</b> ${plural(jar.one_every_n_prompts, 'prompt')}</p>` : ''}</div>
@@ -527,7 +532,7 @@ ${shown.map((l) => `<li><i>${up(l.lang)}</i><span>${esc(wordList(l.words, 34)) |
   const rows = [];
   hits.slice(0, 2).forEach((l, i) => rows.push(`<li><i>${up(l.lang)}</i><span>${esc(wordList(l.words, i === 0 ? 74 : 34)) || unlisted}</span><b>${int(l.count)}</b></li>`));
   const others = hits.slice(2);
-  if (others.length) rows.push(`<li class="wide"><i>${others.map((l) => up(l.lang)).join(' ')}</i><span>${others.map((l) => `${up(l.lang)} ${l.count}`).join(' · ')}</span><b>${int(others.reduce((a, l) => a + l.count, 0))}</b></li>`);
+  if (others.length) rows.push(`<li class="wide"><i>${others.map((l) => up(l.lang)).join(' ')}</i><span>${others.map((l) => `${up(l.lang)} ${finite(l.count)}`).join(' · ')}</span><b>${int(others.reduce((a, l) => a + l.count, 0))}</b></li>`);
   else {
     let rest = zero;
     if (zero.includes('es') && t.spanish_prompts > 0 && rows.length < 2) {
@@ -587,14 +592,16 @@ function heatmap(v) {
   const pitch = W / cols, cell = r1(pitch - 1.2), H = r1(pitch * 7 - 1.2);
   const pos = (i) => ({ x: r1(Math.floor((i + offset) / 7) * pitch), y: r1(((i + offset) % 7) * pitch) });
   const by = [[], [], [], [], []];
-  for (let i = 0; i < hm.days; i++) {
+  for (let i = 0; i < Math.min(366, hm.days); i++) {
     if (i === hm.peak_day_index) continue;
     const { x, y } = pos(i);
     by[+hm.levels[i] || 0].push(`M${x},${y}h${cell}v${cell}h${-cell}z`);
   }
   let streak = '';
   if (hm.streak_start_index != null && hm.streak_end_index != null) {
-    for (let i = hm.streak_start_index; i <= hm.streak_end_index; i++) {
+    const dayIndex = (value) => Math.max(0, Math.min(365, Math.trunc(finite(value))));
+    const end = dayIndex(hm.streak_end_index);
+    for (let i = dayIndex(hm.streak_start_index); i <= end; i++) {
       const { x, y } = pos(i);
       streak += `M${r1(x - 1.3)},${r1(y - 1.3)}h${r1(cell + 2.6)}v${r1(cell + 2.6)}h${r1(-cell - 2.6)}z`;
     }
@@ -607,7 +614,7 @@ function heatmap(v) {
   const monthStart = (m) => Math.round((Date.UTC(hm.year, m, 1) - Date.UTC(hm.year, 0, 1)) / 864e5);
   const labels = MONTHS.map((name, m) => `<text x="${pos(monthStart(m) + 6).x}" y="${r1(H + 11.5)}" font-size="9.5" font-weight="500" fill="var(--muted)">${name}</text>`).join('');
   const active = (hm.levels.match(/[1-4]/g) ?? []).length;
-  return `<svg class="heat" viewBox="0 0 ${W} ${r1(H + 14)}" width="${W}" height="${r1(H + 14)}" role="img" aria-label="Every day of ${hm.year} as a dot: ${active} active days">
+  return `<svg class="heat" viewBox="0 0 ${W} ${r1(H + 14)}" width="${W}" height="${r1(H + 14)}" role="img" aria-label="Every day of ${finite(hm.year)} as a dot: ${active} active days">
 ${streak ? `<path class="streak" d="${streak}" fill="var(--accent)" fill-opacity=".34"/>` : ''}
 ${by.map((d, level) => (d.length ? `<path d="${d.join('')}" fill="var(--h${level})"/>` : '')).join('')}
 ${peak}
@@ -688,17 +695,17 @@ function cardPeak(v, o) {
   } else if (pd) {
     title = `What happened<br>on ${day(pd.date)}?`;
     mega = int(pd.prompts);
-    cap = `prompts in one day<br>your busiest of ${v.year}`;
+    cap = `prompts in one day<br>your busiest of ${finite(v.year)}`;
   } else {
-    title = `${v.year}, day by day`;
+    title = `${finite(v.year)}, day by day`;
     mega = int(T.active_days);
     cap = 'active days';
   }
   const st = pk.longest_streak;
-  const heatCap = `${int(T.active_days)} active ${plural(T.active_days, 'day')}${st?.days > 1 ? ` · ${st.days}-day streak (${day(st.start)} ${ARROW} ${day(st.end)})` : ''}`;
+  const heatCap = `${int(T.active_days)} active ${plural(T.active_days, 'day')}${st?.days > 1 ? ` · ${finite(st.days)}-day streak (${day(st.start)} ${ARROW} ${day(st.end)})` : ''}`;
   const rows = [];
   const ls = pk.longest_session;
-  if (ls) rows.push(`<li><b>${int(ls.messages)} turns</b><span>Longest session · ${ls.active_hours}h active</span></li>`);
+  if (ls) rows.push(`<li><b>${int(ls.messages)} turns</b><span>Longest session · ${finite(ls.active_hours)}h active</span></li>`);
   else if (v.web) rows.push(`<li><b>${int(v.web.conversations)} ${plural(v.web.conversations, 'chat')}</b><span>${int(v.web.messages)} messages back and forth</span></li>`);
   if (hours.length) {
     const record = pd ? ` · record ${int(pd.prompts)} prompts on ${day(pd.date)}` : '';
@@ -997,7 +1004,7 @@ function compassFooter(key, v) {
       ['command', 'Command', ratio.politeLeads ? 'Polite' : 'Boss', ratio.text],
       ['workflow', 'Workflow', T.subagents_spawned > 0 ? 'Delegator' : v.web ? 'Chat' : 'Solo', T.subagents_spawned > 0 ? int(T.subagents_spawned) : est ? `${int(T.active_days)} days` : v.web ? int(v.web.conversations) : `${m.tool_calls_per_prompt}/prompt`],
       ['domain', 'Domain', sci == null ? 'Undeclared' : sci >= 50 ? 'Science' : 'Product', sci == null ? '' : `${sci >= 50 ? sci : 100 - sci}%`],
-      ['models', 'Models', T.models_used ? `${T.models_used} ${est ? 'named' : 'tried'}` : 'Not recorded', ''],
+      ['models', 'Models', T.models_used ? `${finite(T.models_used)} ${est ? 'named' : 'tried'}` : 'Not recorded', ''],
       ['prompts', 'Prompts', est && !m.median_prompt_chars ? 'Not recorded' : `${int(m.median_prompt_chars)} chars`, ''],
       ['swears', 'Swears', swears, ''],
     ];
@@ -1091,8 +1098,8 @@ function cardAwards(v, o) {
   const shown = aw.awards;
   const earnedShown = shown.filter((a) => a.earned).length;
   const sub = `${aw.earned_count} of ${aw.pool_size} unlocked${aw.earned_count > earnedShown ? ` · top ${earnedShown} shown` : ''}`;
-  return `<article class="aw-card c-awards" aria-label="Your ${v.year} awards">
-<h2>Your ${v.year}<br>awards</h2>
+  return `<article class="aw-card c-awards" aria-label="Your ${finite(v.year)} awards">
+<h2>Your ${finite(v.year)}<br>awards</h2>
 <p class="sub">${sub}</p>
 <ol class="awards">
 ${shown.map((a) => `<li${a.earned ? '' : ' class="near"'}>${awardIcon(a.icon)}<b>${fit(esc(a.title), 250)}</b><span>${fit(`${a.earned ? '' : 'Not yet · '}${esc(a.detail)}`, 250)}</span></li>`).join('\n')}
@@ -1150,7 +1157,7 @@ function cardOdds(v, o) {
 <div><dd>100%</dd><dt>local</dt></div>`;
   return `<article class="aw-card c-odds" aria-label="AI uprising survival odds and agent roast">
 <h2>AI uprising<br>survival odds</h2>
-<p class="mega">${fit(`${so.odds_pct}%`, 300)}</p>
+<p class="mega">${fit(`${finite(so.odds_pct)}%`, 300)}</p>
 <p class="verdict">${fit(vd ? `${esc(vd[1])} <em>${esc(vd[2])}</em>` : esc(verdict), 304)}</p>
 <section class="roast">
 <h3>Agent roast</h3>
@@ -1209,11 +1216,11 @@ ${models.map((m, i) => `<li><i>${i + 1}</i><b>${esc(m.display_name)}</b><span>${
     : `<div>
 <h3>Busiest months</h3>
 <ol class="rank">
-${[...v.eras.months].sort((a, b) => (b.messages ?? b.total_tokens) - (a.messages ?? a.total_tokens)).slice(0, 5).map((m, i) => `<li><i>${i + 1}</i><b>${m.label}</b><span>${web ? int(m.messages) : tok(m.total_tokens)}</span></li>`).join('\n')}
+${[...v.eras.months].sort((a, b) => (b.messages ?? b.total_tokens) - (a.messages ?? a.total_tokens)).slice(0, 5).map((m, i) => `<li><i>${i + 1}</i><b>${esc(m.label)}</b><span>${web ? int(m.messages) : tok(m.total_tokens)}</span></li>`).join('\n')}
 </ol>
 </div>`;
-  return `<article class="aw-card c-summary" aria-label="LLM Wrapped ${v.year} summary">
-<header class="top"><h2>${v.year} in AI</h2><p>${periodLine(v)} · ${est ? `${esc(web.source)}, from chat memory` : web ? `${esc(web.source)} export` : `${T.providers} ${plural(T.providers, 'provider')} · ${T.models_used} ${plural(T.models_used, 'model')}`}</p></header>
+  return `<article class="aw-card c-summary" aria-label="LLM Wrapped ${finite(v.year)} summary">
+<header class="top"><h2>${finite(v.year)} in AI</h2><p>${periodLine(v)} · ${est ? `${esc(web.source)}, from chat memory` : web ? `${esc(web.source)} export` : `${finite(T.providers)} ${plural(T.providers, 'provider')} · ${finite(T.models_used)} ${plural(T.models_used, 'model')}`}</p></header>
 <section class="hero">
 <div><p class="mega">${fit(est ? `~${compact(web.messages)}` : web ? compact(web.messages) : tok(T.total_tokens), 340)}</p><p class="cap">${est ? 'messages, estimated' : web ? 'messages exchanged' : 'tokens processed'}</p></div>
 <dl class="side">
@@ -1240,7 +1247,7 @@ ${compassSvg({ S: 172, side: 19, capH: 18, labels: def.short, pt: { x: c.x, y: c
 <li>${work}</li>
 <li><span><b class="hot">${ratio.text}</b> ${ratio.short}</span><span>${est ? `<b>${int(t.polite_prompts)}</b> polite` : `<b>${int(t.please_prompts)}</b> please`}</span></li>
 ${peakLine}
-<li><span>${est && !v.compass.metrics.median_prompt_chars ? `<b>${int(v.models.length)}</b> ${plural(v.models.length, 'model')} named` : `<b>${int(v.compass.metrics.median_prompt_chars)}</b> chars median`}</span><span><b>${int(swearCount)}</b> ${plural(swearCount, 'swear')} · ${swearTail}</span></li>
+<li><span>${est && !v.compass.metrics.median_prompt_chars ? `<b>${int(v.models.length)}</b> ${plural(v.models.length, 'model')} named` : `<b>${int(v.compass.metrics.median_prompt_chars)}</b> chars median`}</span><span><b>${int(swearCount)}</b> ${plural(swearCount, 'swear')} · ${esc(swearTail)}</span></li>
 </ul>
 </div>
 </section>

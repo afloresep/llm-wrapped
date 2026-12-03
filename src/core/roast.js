@@ -1,4 +1,3 @@
-// GENERATED from src/roast.mjs by scripts/sync-web.mjs. Do not edit: change the source and re-run.
 // Builds the copy-paste "Roast Me" prompt. It is generated from the aggregate payload ONLY:
 // nothing in here can contain prompt text, file paths or project names (unless the user opted in
 // to project names with --include-projects, in which case they are still left out of the roast).

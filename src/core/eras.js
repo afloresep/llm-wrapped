@@ -1,4 +1,3 @@
-// GENERATED from src/eras.mjs by scripts/sync-web.mjs. Do not edit: change the source and re-run.
 // "Model Eras": month-by-month token mix across the top models (ready for a streamgraph / stacked
 // ribbon) plus auto-named era chapters derived from each month's dominant model.
 import { prettyModel, shortModel } from './util.js';

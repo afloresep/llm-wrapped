@@ -1,4 +1,3 @@
-// GENERATED from src/rhythm.mjs by scripts/sync-web.mjs. Do not edit: change the source and re-run.
 // The weekly clock card: which weekdays and which hours the prompts land on.
 // Pure ESM with no imports: the same file runs in Node and in the browser. Counts in, counts out.
 

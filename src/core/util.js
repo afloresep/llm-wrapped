@@ -1,4 +1,3 @@
-// GENERATED from src/util.mjs by scripts/sync-web.mjs. Do not edit: change the source and re-run.
 // Small shared helpers: local-time bucketing, model naming, provider folding.
 
 const pad = (n) => String(n).padStart(2, '0');
