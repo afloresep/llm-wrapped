@@ -75,6 +75,23 @@ function looksPainted(ctx, width, height) {
   return seen.size > 1;
 }
 
+function svgToDataUrl(svg) {
+  return `data:image/svg+xml;base64,${toBase64(new TextEncoder().encode(svg))}`;
+}
+
+export function isMobilePhone() {
+  return typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+}
+
+export function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('could not read image data'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 let warmedUp = false;
 /**
  * Rasterise a rendered card element.
@@ -82,7 +99,7 @@ let warmedUp = false;
  */
 export async function cardToCanvas(card, { scale = 2, flat = true } = {}) {
   const { svg, width, height } = await cardToSvg(card, { scale, flat });
-  const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  const url = svgToDataUrl(svg);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -97,7 +114,7 @@ export async function cardToCanvas(card, { scale = 2, flat = true } = {}) {
       if (!warmedUp) {
         ctx.drawImage(img, 0, 0, width, height);
         await nextFrame();
-        await new Promise((r) => setTimeout(r, 60));
+        await new Promise((r) => setTimeout(r, 80));
         warmedUp = true;
       }
       ctx.clearRect(0, 0, width, height);
@@ -107,7 +124,7 @@ export async function cardToCanvas(card, { scale = 2, flat = true } = {}) {
     } catch (e) {
       lastError = e;
     }
-    await new Promise((r) => setTimeout(r, 120 * (attempt + 1)));
+    await new Promise((r) => setTimeout(r, 140 * (attempt + 1)));
   }
   throw lastError ?? new Error('export failed');
 }

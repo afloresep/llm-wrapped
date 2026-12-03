@@ -2,7 +2,7 @@
 // Share Studio grid. No network calls besides this page's own static files.
 import { decodeHash, encodeHash, unpackShare, cleanHandle } from './hash.js';
 import { CARDS, COMPASSES, COMPASS_KEYS, CARD_CSS, renderCard, fitCard, cardSize, cardName, tok } from './cards.js';
-import { cardToPng, saveBlob, zipStore, inlineFontCss } from './export-png.js';
+import { cardToPng, saveBlob, zipStore, inlineFontCss, isMobilePhone, blobToDataUrl } from './export-png.js';
 import { DEMO_SHARE } from './demo-data.js';
 import { roastPromptFromFacts, sanitizeAgentRoast } from './core/roast.js';
 import { importFile, parsePromptReply, memoryPrompt } from './web-import.js';
@@ -505,14 +505,40 @@ function offscreenCard(id, options = cardOptions()) {
   return { card: host.firstElementChild, done: () => host.remove() };
 }
 
+let pendingExport = null;
+function closeSaveSheet() {
+  const sheet = $('save-sheet');
+  if (!sheet) return;
+  sheet.hidden = true;
+  $('save-sheet-img').removeAttribute('src');
+  pendingExport = null;
+}
+async function openSaveSheet(blob, name) {
+  const sheet = $('save-sheet');
+  if (!sheet) { saveBlob(blob, name); return; }
+  pendingExport = { blob, name };
+  $('save-sheet-img').src = await blobToDataUrl(blob);
+  const file = new File([blob], name, { type: 'image/png' });
+  const canShare = typeof navigator.share === 'function' && (!navigator.canShare || navigator.canShare({ files: [file] }));
+  $('save-sheet-share').hidden = !canShare;
+  sheet.hidden = false;
+}
+
 async function downloadCard(id, button) {
   const card = CARDS.find((c) => c.id === id);
   await withBusy(button, 'Rendering…', async () => {
     const { card: el, done } = offscreenCard(id);
+    let blob;
     try {
-      saveBlob(await cardToPng(el, { scale: 2 }), fileName(card));
+      blob = await cardToPng(el, { scale: 2 });
     } finally {
       done();
+    }
+    const name = fileName(card);
+    if (isMobilePhone()) {
+      await openSaveSheet(blob, name);
+    } else {
+      saveBlob(blob, name);
     }
     savedToast('2× PNG');
   });
@@ -547,6 +573,25 @@ async function downloadAll(button) {
 function wire() {
   // progress segments
   $('progress').innerHTML = CARDS.map((c, i) => `<button type="button" data-index="${i}" aria-label="${c.name}" title="${c.name}"><i></i></button>`).join('');
+  // mobile save sheet
+  $('save-sheet-close')?.addEventListener('click', closeSaveSheet);
+  $('save-sheet')?.addEventListener('click', (e) => { if (e.target === $('save-sheet')) closeSaveSheet(); });
+  $('save-sheet-dl')?.addEventListener('click', () => {
+    if (!pendingExport) return;
+    saveBlob(pendingExport.blob, pendingExport.name);
+    savedToast('2× PNG');
+  });
+  $('save-sheet-share')?.addEventListener('click', async () => {
+    if (!pendingExport) return;
+    try {
+      const file = new File([pendingExport.blob], pendingExport.name, { type: 'image/png' });
+      await navigator.share({ files: [file], title: 'LLM Wrapped 2026' });
+      closeSaveSheet();
+      savedToast('2× PNG');
+    } catch (e) {
+      if (e?.name !== 'AbortError') saveBlob(pendingExport.blob, pendingExport.name);
+    }
+  });
   $('progress').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-index]');
     if (b) go(Number(b.dataset.index));
