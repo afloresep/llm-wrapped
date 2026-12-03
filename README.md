@@ -118,7 +118,8 @@ npx llm-wrapped --roast-prompt | pbcopy               # paste into any chat mode
 ```
 
 A plain run prints the share link and does not open a browser. `--serve` and `--url` open it,
-unless you pass `--no-open`.
+unless you pass `--no-open`. When `--serve` opens nothing (`--no-open`, or output piped rather than a
+terminal), it ends with the full link to your cards: the bare `127.0.0.1` address shows the demo.
 
 ## The viewer: twelve cards, one static folder
 

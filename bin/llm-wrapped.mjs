@@ -286,7 +286,9 @@ if (promptToStdout) process.stdout.write(`${buildRoastPrompt(payload)}\n`);
 // ---- open the viewer (interactive runs only)
 const interactive = process.stdout.isTTY && !jsonToStdout && !promptToStdout;
 // The default link is printed, not opened: a plain run never starts a browser session on its own.
+let opened = false;
 if ((served || args.url) && !args['no-open'] && interactive && hasData) {
+  opened = true;
   const parsedUrl = viewerUrl(link);
   const [cmd, cmdArgs] =
     process.platform === 'darwin' ? ['open', [link]] : process.platform === 'win32' ? ['rundll32.exe', ['url.dll,FileProtocolHandler', parsedUrl.href]] : ['xdg-open', [link]];
@@ -300,8 +302,12 @@ if ((served || args.url) && !args['no-open'] && interactive && hasData) {
 }
 
 if (served) {
-  // keep serving until Ctrl+C; the page is static, the data stays in the URL fragment
-  process.stderr.write(dim(`  serving ${served.url} from web/ on this machine only. Press Ctrl+C to stop.\n`));
+  // keep serving until Ctrl+C; the page is static, the data stays in the URL fragment.
+  // The bare address opens the landing page, whose cards are the demo's invented numbers, so it is
+  // not printed as a link. When no browser was opened (--no-open, or output piped and possibly cut
+  // to its last lines), the last line is the full link to the user's own cards.
+  process.stderr.write(dim(`  serving web/ on 127.0.0.1:${served.port}, this machine only. Press Ctrl+C to stop.\n`));
+  if (!opened) process.stderr.write(`  open your cards: ${link}\n`);
   const stop = () => served.close().then(() => process.exit(0));
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

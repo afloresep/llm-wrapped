@@ -1124,6 +1124,8 @@ test('cli: --handle travels in the link; --serve serves the viewer and prints a 
 
   // --serve keeps running: read the URL it prints, fetch the page, then stop it
   const child = spawn(process.execPath, [CLI, '--home', home, '--year', '2026', '--until', '2026-12-31', '--no-open', '--serve', '--handle', '@afloresep'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = '';
+  child.stderr.on('data', (chunk) => { err += chunk; });
   try {
     const url = await new Promise((resolve, reject) => {
       let out = '';
@@ -1142,6 +1144,19 @@ test('cli: --handle travels in the link; --serve serves the viewer and prints a 
     const view = cli.unpackShare(await cli.decodeHash(new URL(url).hash));
     assert.equal(view.handle, '@afloresep');
     assert.equal(view.totals.models_used, payload.headline.models_used);
+
+    // no browser was opened: the last line printed is the full link, never the bare address (demo cards)
+    await new Promise((resolve, reject) => {
+      const deadline = Date.now() + 10_000;
+      const check = () => {
+        if (/open your cards: /.test(err)) resolve();
+        else if (Date.now() > deadline) reject(new Error(`no cards link on stderr:\n${err}`));
+        else setTimeout(check, 25);
+      };
+      check();
+    });
+    assert.equal(err.trim().split('\n').at(-1).trim(), `open your cards: ${url}`);
+    assert.doesNotMatch(err, /http:\/\/127\.0\.0\.1:\d+\/(?!#d=)/, 'the bare viewer address is not printed as a link');
   } finally {
     child.removeAllListeners('exit');
     const gone = new Promise((r) => child.once('exit', r));
