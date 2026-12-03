@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LLM Wrapped</title>
+<meta name="description" content="Your year with AI on twelve cards. Computed on your machine, carried in the URL fragment, never uploaded.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#E9E5DA">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23182952'/%3E%3Cpath d='M16 5v22M5 16h22' stroke='%23F6F4EE' stroke-width='1.6'/%3E%3Ccircle cx='11' cy='10' r='3.6' fill='%23F6F4EE'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/archivo-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<script>
+// theme before first paint; the card theme follows the page theme
+try { if (/(?:^|[#&])theme=dark\b/.test(location.hash) || (!/(?:^|[#&])theme=light\b/.test(location.hash) && localStorage.getItem('llm-wrapped-theme') === 'dark')) document.documentElement.dataset.theme = 'dark'; } catch (e) {}
+</script>
+</head>
+<body>
+<a class="skip" href="#app">Skip to the cards</a>
+
+<main id="app" data-view="landing">
+
+  <section class="landing" id="landing">
+    <header class="masthead">
+      <span class="brand">LLM Wrapped</span>
+      <nav class="links" aria-label="Elsewhere">
+        <a class="icon-btn" href="https://x.com/afloresep" target="_blank" rel="noopener noreferrer" aria-label="@afloresep on X">
+          <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+        </a>
+        <a class="icon-btn" href="https://github.com/afloresep/llm-wrapped" target="_blank" rel="noopener noreferrer" aria-label="llm-wrapped on GitHub">
+          <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
+        </a>
+        <button class="icon-btn" type="button" data-action="theme" aria-pressed="false" aria-label="Dark mode">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+        </button>
+      </nav>
+    </header>
+
+    <div class="pitch">
+      <h1>Your year with AI, on twelve cards.</h1>
+      <p class="lede">Tokens, model eras, how you talk to machines, a compass and your odds in the uprising. Counted on your own device and carried in the link after the <code>#</code>, which browsers never send to a server.</p>
+
+      <p class="notice" id="notice" role="alert" hidden></p>
+      <p class="notice" id="file-note" hidden>This page was opened straight from disk, and browsers block its scripts there. Run <code>npx llm-wrapped --serve</code> and it opens on <code>127.0.0.1</code> instead.</p>
+      <noscript><p class="notice">The cards are drawn in your browser, so this page needs JavaScript. Nothing is sent anywhere.</p></noscript>
+
+      <section class="way" id="way-laptop" aria-labelledby="way-laptop-title">
+        <h2 id="way-laptop-title">On a laptop <span>exact logs from your coding agents</span></h2>
+        <div class="command">
+          <code id="command-text">npx llm-wrapped --serve</code>
+          <button class="btn quiet" type="button" id="copy-command">Copy</button>
+        </div>
+        <p class="fine">Reads Claude Code, Codex, OpenCode, Gemini CLI and T3 Code logs on your machine. Read-only, no account, 0 bytes uploaded.</p>
+      </section>
+
+      <section class="way" id="way-phone" aria-labelledby="way-phone-title">
+        <h2 id="way-phone-title">On a phone <span>15 seconds with ChatGPT or Claude</span></h2>
+        <p class="fine">Copy the prompt, send it to ChatGPT or Claude, paste the reply here. It answers from its memory of your chats, so those cards are marked as estimates.</p>
+        <form class="reply" id="reply-form">
+          <button class="btn primary" type="button" id="copy-prompt">Copy prompt for ChatGPT / Claude</button>
+          <label for="reply-input">Paste reply</label>
+          <div class="reply-row">
+            <textarea id="reply-input" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder='```json { "source": "chatgpt", … } ```' aria-describedby="reply-error"></textarea>
+            <button class="btn" type="submit" id="build-cards">Build my cards</button>
+          </div>
+          <p class="fine bad" id="reply-error" role="alert" hidden></p>
+        </form>
+      </section>
+
+      <section class="way start" id="way-demo" aria-label="Demo and file import">
+        <button class="btn primary" type="button" id="try-demo">Try interactive demo</button>
+        <p class="fine" id="drop-hint"><button class="link" type="button" id="open-export">Or drop a ChatGPT / Claude export (.json / .zip)</button> anywhere on this page. It is parsed in this tab and goes nowhere.</p>
+      </section>
+
+      <form class="paste" id="paste-form">
+        <label for="paste-link">Already ran it? Paste the link or the <code>#d=</code> part</label>
+        <div class="field">
+          <input id="paste-link" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="#d=…">
+          <button class="btn quiet" type="submit">Open</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="peek" id="peek" aria-label="Demo cards"></div>
+
+    <footer class="colophon">
+      <p>Free, local, MIT licensed. Demo cards show invented numbers.</p>
+      <p>Made you laugh? <a href="https://buymeacoffee.com/afloresep" target="_blank" rel="noopener">Buy @afloresep a coffee</a></p>
+    </footer>
+  </section>
+
+  <section class="deck" id="deck" hidden>
+    <header class="topbar">
+      <a class="brand" href="./" id="home" aria-label="LLM Wrapped, back to the start">LLM Wrapped <span id="year"></span></a>
+      <nav class="progress" id="progress" aria-label="Cards"></nav>
+      <div class="tools">
+        <label class="handle">
+          <span class="vh">Handle printed on the cards</span>
+          <input id="handle" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="@handle" maxlength="31">
+        </label>
+        <div class="links">
+          <a class="icon-btn" href="https://x.com/afloresep" target="_blank" rel="noopener noreferrer" aria-label="@afloresep on X">
+            <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+          </a>
+          <a class="icon-btn" href="https://github.com/afloresep/llm-wrapped" target="_blank" rel="noopener noreferrer" aria-label="llm-wrapped on GitHub">
+            <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
+          </a>
+          <button class="icon-btn" type="button" data-action="theme" aria-pressed="false" aria-label="Dark mode">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+          </button>
+        </div>
+        <button class="btn quiet" type="button" id="copy-link">Copy link</button>
+        <button class="btn" type="button" id="mode" aria-pressed="false"><span class="extra" id="mode-prefix">Share </span><span id="mode-label">Studio</span> <span class="extra" id="mode-extra">(All 12 Cards)</span></button>
+      </div>
+    </header>
+
+    <div class="story" id="story">
+      <button class="nav prev" type="button" id="prev" aria-label="Previous card">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg>
+      </button>
+      <div class="stage" id="stage">
+        <div class="slot" id="slot">
+          <div class="frame" id="frame"></div>
+          <form class="quiz" id="quiz" hidden></form>
+        </div>
+        <aside class="commentary" id="note" aria-live="polite" aria-label="About this card"></aside>
+      </div>
+      <button class="nav next" type="button" id="next" aria-label="Next card">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5l7 7-7 7"/></svg>
+      </button>
+      <footer class="dock">
+        <p class="card-name" id="card-name" aria-live="polite"></p>
+        <div class="context" id="context">
+          <div class="seg" id="compass-seg" role="group" aria-label="Which compass" hidden></div>
+          <div class="roast-tools" id="roast-tools" hidden>
+            <button class="btn quiet" type="button" id="copy-roast">Copy roast prompt</button>
+            <button class="btn quiet" type="button" id="paste-roast" aria-expanded="false" aria-controls="roast-panel">Paste roast</button>
+          </div>
+          <button class="btn primary" type="button" id="download">Download PNG</button>
+        </div>
+      </footer>
+      <form class="roast-panel" id="roast-panel" hidden>
+        <label for="roast-input">Paste what your agent replied</label>
+        <textarea id="roast-input" rows="5" spellcheck="false" placeholder='{"archetype": "…", "roast": ["line 1", "line 2", "line 3"]}'></textarea>
+        <p class="fine" id="roast-help">Copy the roast prompt, give it to any agent, paste its JSON reply here. It stays in this tab and in your link.</p>
+        <div class="row">
+          <button class="btn primary" type="submit">Use this roast</button>
+          <button class="btn quiet" type="button" id="roast-clear">Back to the default</button>
+          <button class="btn quiet" type="button" id="roast-cancel">Close</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="studio" id="studio" hidden>
+      <header class="studio-head">
+        <div>
+          <h1>Share Studio</h1>
+          <p>All twelve cards as 2× PNGs. The theme, handle and compass you pick apply to every card.</p>
+        </div>
+        <div class="studio-actions">
+          <div class="seg" id="studio-seg" role="group" aria-label="Which compass"></div>
+          <button class="btn primary" type="button" id="download-all">Download all (.zip)</button>
+        </div>
+      </header>
+      <ul class="grid" id="grid"></ul>
+    </div>
+  </section>
+</main>
+
+<div class="dropzone" id="dropzone" hidden><p>Drop it. It is read in this tab only.</p></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<input id="file" type="file" accept=".json,.zip,application/json,application/zip" hidden>
+
+<script>
+if (location.protocol === 'file:') document.getElementById('file-note').hidden = false;
+</script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
