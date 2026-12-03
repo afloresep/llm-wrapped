@@ -193,7 +193,7 @@ function renderStory(direction = 0) {
   $('context').hidden = !!quiz; // nothing about a card is offered before its guess
   $('compass-seg').hidden = !card.compass;
   $('roast-tools').hidden = card.id !== 'odds';
-  $('plot-me').hidden = card.id !== 'compass';
+  $('plot-me').hidden = card.id !== 'compass' && card.id !== 'summary';
   if (card.id !== 'odds') closeRoastPanel();
   $('note').innerHTML = quiz ? QUIZ_NOTE : noteHtml(card.id);
   frame.hidden = !!quiz;
@@ -965,7 +965,7 @@ async function removeDot() {
 }
 
 function wireMatrix() {
-  $('open-matrix').addEventListener('click', () => { location.hash = 'matrix'; });
+  $('open-matrix').addEventListener('click', () => openMatrix());
   $('matrix-open').addEventListener('click', () => openMatrix());
   for (const id of ['plot-me', 'studio-plot']) $(id).addEventListener('click', () => openMatrix({ dialog: !hasSubmitted() }));
   $('matrix-plot').addEventListener('click', openMatrixDialog);
