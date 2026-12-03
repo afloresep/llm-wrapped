@@ -28,7 +28,7 @@ export function loadScanCache(guard) {
 const AUTOMATED_KEYS = ['notification', 'delegatedCompletion', 'scheduledTaskId', 'idleCompaction', 'workflowScript', 'senderThreadId'];
 const TOOL_ITEM_TYPES = ['command_execution', 'dynamic_tool', 'file_change', 'file_search', 'web_search'];
 /** Providers with a native adapter: their T3 token columns would double-count. */
-const NATIVE_TOKEN_LOGS = new Set(['claude', 'codex', 'opencode', 'gemini']);
+const NATIVE_TOKEN_LOGS = new Set(['claude', 'codex', 'opencode', 'gemini', 'grok']);
 
 const counter = () => new Map();
 const toObj = (m) => Object.fromEntries([...m.entries()].sort((a, b) => b[1] - a[1]));

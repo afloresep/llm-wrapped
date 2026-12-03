@@ -1,6 +1,6 @@
 ---
 name: llm-wrapped
-description: Generate the user's "LLM Wrapped" (a year-in-review of their AI coding agent usage) and write a personalized roast for it. Use when the user asks for their LLM Wrapped, a year in review of Claude Code / Codex / OpenCode / Gemini CLI / T3 Code usage, token or cost stats for the year, or to be roasted about how they use AI.
+description: Generate the user's "LLM Wrapped" (a year-in-review of their AI coding agent usage) and write a personalized roast for it. Use when the user asks for their LLM Wrapped, a year in review of Claude Code / Codex / OpenCode / Gemini CLI / Grok / T3 Code usage, token or cost stats for the year, or to be roasted about how they use AI.
 ---
 
 # LLM Wrapped
@@ -13,7 +13,7 @@ the presentation.
 ## Hard rules
 
 - **Never read the raw logs yourself.** Do not open, `cat`, `grep` or summarize anything under
-  `~/.claude*`, `~/.codex`, `~/.gemini`, `~/.cursor`, `~/.t3` or `~/.local/share/opencode`. Not
+  `~/.claude*`, `~/.codex`, `~/.gemini`, `~/.grok`, `~/.cursor`, `~/.t3` or `~/.local/share/opencode`. Not
   transcripts, not history files, not databases. The CLI is the only thing that touches them.
 - **Never open credentials**: `.credentials.json`, `auth.json`, tokens, secrets, `.env`, keys.
 - **Use only the aggregate JSON** the CLI writes. Every number in your roast must come from it.

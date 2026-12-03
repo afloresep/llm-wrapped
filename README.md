@@ -56,9 +56,10 @@ the URL `#hash`, which browsers never send anywhere.
 | Codex CLI | `~/.codex/sessions`, `~/.codex/archived_sessions`, `~/.codex/history.jsonl` |
 | OpenCode | `~/.local/share/opencode/opencode.db` |
 | Gemini CLI | `~/.gemini/tmp/*/chats/session-*.json` (best effort) |
+| Grok | `~/.grok/agent-host/sessions/*/usage.json` (token ledger) and `~/.grok/sessions/*/prompt_history.jsonl` (counts only) |
 | T3 Code | `~/.t3/userdata/statev2.sqlite`: agent runs, sub-agents, tool calls, prompts, and tokens for providers with no log of their own (Antigravity) |
 
-Missing tools are skipped. Cursor keeps no local token log, so it only appears when driven through T3 Code.
+Missing tools are skipped. Cursor only appears when driven through T3 Code. The editor database stays closed. It stores credentials, and its bubble token counters are not a per-turn ledger.
 
 ## Privacy guarantees
 
@@ -67,7 +68,7 @@ These are enforced in code (`src/fsguard.mjs`) and checked by the test suite.
 - **Read-only.** Files are only read; SQLite databases are opened with `readOnly: true` and only
   `SELECT` statements on an allowlist of tables are accepted.
 - **Hard-coded allowlist.** Only usage logs can be opened: `*.jsonl` transcripts,
-  `stats-cache.json`, the three known SQLite stores. Everything else throws, and anything whose
+  `stats-cache.json`, `usage.json`, `session-*.json`, the three known SQLite stores. Everything else throws, and anything whose
   name looks like a credential (`.credentials.json`, `auth.json`, tokens, secrets, `.env`, keys)
   is rejected even if a rule would otherwise allow it.
 - **Aggregates only.** The output has no prompt text, no file paths and no project or repository
@@ -76,7 +77,7 @@ These are enforced in code (`src/fsguard.mjs`) and checked by the test suite.
   a list hard-coded in `src/prompts.mjs` (`yes`, `continue`, `fix it`, ...). A prompt counts as a
   command only when its whole text equals one of them, so nothing you typed can end up in the output.
 - **Profiles are merged.** Multiple accounts of one vendor are folded into that provider
-  (`Claude`, `Codex`, `Antigravity`, `OpenCode`, `Gemini`, `Cursor`). Profile and account names
+  (`Claude`, `Codex`, `Antigravity`, `OpenCode`, `Gemini`, `Grok`, `Cursor`). Profile and account names
   are never written.
 - **No network.** The CLI makes zero requests. Prices come from a snapshot bundled in the package.
 - **Share links are URL fragments.** `#d=...` is `base64url(deflate-raw(JSON))` of a summary
@@ -301,7 +302,7 @@ into `web/src/` by `scripts/sync-web.mjs`; the test suite fails when a copy is s
 bin/llm-wrapped.mjs      CLI entry point
 src/index.mjs           runs the adapters, merges providers, builds the payload
 src/fsguard.mjs         the only module that touches user data: allowlist + access audit
-src/adapters/           claude, codex, t3, opencode, gemini
+src/adapters/           claude, codex, t3, opencode, gemini, grok
 src/prompts.mjs         prompt dedupe and the multilingual word audit (counts only)
 src/compass.mjs         compass axes, value pills, survival odds
 src/eras.mjs            monthly model mix and era chapters

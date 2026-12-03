@@ -74,6 +74,13 @@ export function prettyModel(m) {
     return `GPT-${ver} ${rest.map(cap).join(' ')}`.trim();
   }
   if (m.startsWith('gemini-')) return m.split('-').map(cap).join(' ');
+  if (m.startsWith('grok-')) {
+    return `Grok ${m
+      .slice(5)
+      .split('-')
+      .map((part) => (/^\d/.test(part) ? part : cap(part)))
+      .join(' ')}`.trim();
+  }
   return m;
 }
 
@@ -88,10 +95,11 @@ export const PROVIDER_LABEL = {
   antigravity: 'Antigravity',
   opencode: 'OpenCode',
   gemini: 'Gemini',
+  grok: 'Grok',
   cursor: 'Cursor',
   other: 'Other',
 };
-export const PROVIDER_ORDER = ['claude', 'codex', 'antigravity', 'opencode', 'gemini', 'cursor', 'other'];
+export const PROVIDER_ORDER = ['claude', 'codex', 'antigravity', 'opencode', 'gemini', 'grok', 'cursor', 'other'];
 
 /**
  * Fold any provider instance / account / profile key into a merged vendor key.
@@ -104,6 +112,7 @@ export function foldProvider(key) {
   if (k.includes('antigravity')) return 'antigravity';
   if (k.includes('opencode')) return 'opencode';
   if (k.includes('gemini')) return 'gemini';
+  if (k.includes('grok') || k.includes('xai')) return 'grok';
   if (k.includes('cursor')) return 'cursor';
   return 'other';
 }

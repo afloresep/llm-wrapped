@@ -9,6 +9,7 @@ import { readCodex } from './adapters/codex.mjs';
 import { readT3, loadScanCache } from './adapters/t3.mjs';
 import { readOpenCode } from './adapters/opencode.mjs';
 import { readGemini } from './adapters/gemini.mjs';
+import { readGrok } from './adapters/grok.mjs';
 import { dedupePrompts, promptStats, promptAudit, findMetaPrompts, domainHits } from './prompts.mjs';
 import { buildCompass, buildValues, survivalOdds } from './compass.mjs';
 import { buildEras } from './eras.mjs';
@@ -122,6 +123,7 @@ export async function buildWrapped(options = {}) {
   const claude = readClaude(guard, period, scan);
   const opencode = await readOpenCode(guard, period);
   const gemini = readGemini(guard, period);
+  const grok = readGrok(guard, period);
   const [codex, t3] = await Promise.all([codexJob, t3Job]);
 
   const records = [
@@ -129,6 +131,7 @@ export async function buildWrapped(options = {}) {
     ...(codex?.records ?? []),
     ...(opencode?.records ?? []),
     ...(gemini?.records ?? []),
+    ...(grok?.records ?? []),
     ...(t3?.records ?? []),
   ];
   const estimates = claude?.estimates ?? [];
@@ -170,7 +173,7 @@ export async function buildWrapped(options = {}) {
   for (const r of records) {
     const cost = pricing.costOf(r.rawModel, r.inp, r.cr, r.cw, r.out, r.cw1h);
     account(r.provider, r.model, r.day, r, cost, false);
-    prov.get(r.provider).tok.calls++;
+    prov.get(r.provider).tok.calls += r.calls ?? 1;
     hourTok[localHour(r.ts)] += total4(r);
     recTs.push(r.ts);
     sub(sessionTs, `${r.provider}|${r.session}`, () => []).push(r.ts);
@@ -184,7 +187,7 @@ export async function buildWrapped(options = {}) {
   for (const d of claude?.statsDays ?? []) sub(prov, 'claude', makeProv).days.add(d);
 
   // ---- prompts
-  const allPrompts = [...(t3?.prompts ?? []), ...(claude?.prompts ?? []), ...(codex?.prompts ?? []), ...(gemini?.prompts ?? [])];
+  const allPrompts = [...(t3?.prompts ?? []), ...(claude?.prompts ?? []), ...(codex?.prompts ?? []), ...(gemini?.prompts ?? []), ...(grok?.prompts ?? [])];
   const { uniq, rawBySource } = dedupePrompts(allPrompts);
   const { stats: prompts, byDay: promptsByDay, reflexes } = promptStats(uniq, rawBySource);
   const meta = findMetaPrompts(uniq);
@@ -216,6 +219,7 @@ export async function buildWrapped(options = {}) {
     codex: codex?.sessions ?? 0,
     opencode: opencode?.sessions ?? 0,
     gemini: gemini?.sessions ?? 0,
+    grok: grok?.sessions ?? 0,
   };
   for (const key of prov.keys()) if (!(key in sessionsBy)) sessionsBy[key] = t3s?.threads_by_provider[key] ?? 0;
 
@@ -599,6 +603,7 @@ export async function buildWrapped(options = {}) {
         codex: codex ? 'Codex CLI session files, deduplicated by response_id' : null,
         opencode: opencode ? 'OpenCode SQLite store (per-message tokens)' : null,
         gemini: gemini ? 'Gemini CLI chat sessions (best effort)' : null,
+        grok: grok ? 'Grok usage.json session ledgers and prompt_history.jsonl (counts only)' : null,
         t3: t3 ? 'T3 Code SQLite store: runs, sub-agents, tool calls, human prompts, and tokens for providers without their own token log' : null,
       },
       claude_estimate: est
@@ -620,7 +625,7 @@ export async function buildWrapped(options = {}) {
       },
       rate_fallbacks: pricing.fallbacks,
       prompts:
-        'Human prompts = T3 user messages created by the user + Claude CLI history + Codex CLI user messages + Gemini CLI user messages, deduplicated on identical text (60 s across stores, 20 s within a store). Counts only.',
+        'Human prompts = T3 user messages created by the user + Claude CLI history + Codex CLI user messages + Gemini CLI user messages + Grok prompt history, deduplicated on identical text (60 s across stores, 20 s within a store). Counts only.',
       cost: 'Bundled list-price snapshot, base tier only. A list-price equivalent, not money spent.',
     },
   };
@@ -658,7 +663,7 @@ export async function buildWrapped(options = {}) {
   const json = JSON.stringify(payload);
   if (json.includes(guard.home)) throw new Error('privacy self-check failed: a local path reached the payload');
 
-  return { payload, audit: guard.audit, sources: { claude: claude?.profiles ?? 0, codex: !!codex, t3: !!t3, opencode: !!opencode, gemini: !!gemini } };
+  return { payload, audit: guard.audit, sources: { claude: claude?.profiles ?? 0, codex: !!codex, t3: !!t3, opencode: !!opencode, gemini: !!gemini, grok: !!grok } };
 }
 
 export { buildRoastPrompt, sanitizeAgentRoast } from './roast.mjs';

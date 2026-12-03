@@ -11,6 +11,7 @@ const ALLOW_FILE = [
   /^usage-scan-cache-v\d+\.json$/, // T3 Code usage scan cache
   /^usage-model-rates\.json$/, // T3 Code price table
   /^session-[^/\\]+\.json$/, // Gemini CLI chat sessions
+  /^usage\.json$/,
 ];
 const ALLOW_DB = [/^statev2\.sqlite$/, /^state\.sqlite$/, /^opencode\.db$/];
 
@@ -63,6 +64,7 @@ export function createGuard({ home = homedir() } = {}) {
     '.claude',
     '.codex',
     '.gemini',
+    '.grok',
     '.cursor',
     '.t3',
     join('.local', 'share', 'opencode'),
