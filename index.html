@@ -69,6 +69,7 @@
       <section class="way start" id="way-demo" aria-label="Demo and file import">
         <button class="btn primary" type="button" id="try-demo">Try interactive demo</button>
         <p class="fine" id="drop-hint"><button class="link" type="button" id="open-export">Or drop a ChatGPT / Claude export (.json / .zip)</button> anywhere on this page. It is parsed in this tab and goes nowhere.</p>
+        <p class="fine" id="matrix-hint"><button class="link" type="button" id="open-matrix">Explore the 2026 Community Matrix</button>, where real devs chose to plot their compass. Nothing loads until you open it.</p>
       </section>
 
       <form class="paste" id="paste-form">
@@ -109,6 +110,7 @@
           </button>
         </div>
         <button class="btn quiet" type="button" id="copy-link">Copy link</button>
+        <button class="btn quiet" type="button" id="matrix-open">Matrix</button>
         <button class="btn" type="button" id="mode" aria-pressed="false"><span class="extra" id="mode-prefix">Share </span><span id="mode-label">Studio</span> <span class="extra" id="mode-extra">(All 12 Cards)</span></button>
       </div>
     </header>
@@ -135,6 +137,7 @@
             <button class="btn quiet" type="button" id="copy-roast">Copy roast prompt</button>
             <button class="btn quiet" type="button" id="paste-roast" aria-expanded="false" aria-controls="roast-panel">Paste roast</button>
           </div>
+          <button class="btn quiet" type="button" id="plot-me" data-plot hidden>Plot me on the Matrix</button>
           <button class="btn primary" type="button" id="download">Download PNG</button>
         </div>
       </footer>
@@ -158,10 +161,73 @@
         </div>
         <div class="studio-actions">
           <div class="seg" id="studio-seg" role="group" aria-label="Which compass"></div>
+          <button class="btn quiet" type="button" id="studio-plot" data-plot>Plot me on the Matrix</button>
           <button class="btn primary" type="button" id="download-all">Download all (.zip)</button>
         </div>
       </header>
       <ul class="grid" id="grid"></ul>
+    </div>
+  </section>
+
+  <section class="matrix" id="matrix" aria-labelledby="matrix-title" hidden>
+    <header class="topbar matrix-bar">
+      <a class="brand" href="./" id="matrix-home" aria-label="LLM Wrapped, back to the start">LLM Wrapped <span>2026</span></a>
+      <div class="tools">
+        <button class="btn quiet" type="button" id="matrix-back">Back to the cards</button>
+        <button class="icon-btn" type="button" data-action="theme" aria-pressed="false" aria-label="Dark mode">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="mx-wrap">
+      <header class="mx-head">
+        <div class="mx-intro">
+          <h1 id="matrix-title">2026 Community Matrix</h1>
+          <p class="mx-count" id="matrix-count" aria-live="polite">Opening the Matrix</p>
+          <p class="fine">Self-reported summary stats. Every dot is someone who chose to send a few summary numbers. No prompts, no file paths, no repo names.</p>
+        </div>
+        <div class="mx-actions">
+          <button class="btn primary" type="button" id="matrix-plot" data-plot>Plot my dot</button>
+          <button class="btn" type="button" id="matrix-png">Download Matrix PNG</button>
+        </div>
+      </header>
+
+      <div class="mx-controls">
+        <div class="seg" id="matrix-source" role="group" aria-label="Which data source"></div>
+        <div class="seg" id="matrix-compass" role="group" aria-label="Which compass"></div>
+      </div>
+
+      <p class="notice" id="matrix-status" role="status" hidden></p>
+      <p class="mx-load" id="matrix-load-row" hidden><button class="btn primary" type="button" id="matrix-load">Load 2026 Community Matrix</button><span class="fine">Nothing is requested until you press it.</span></p>
+
+      <div class="mx-main">
+        <figure class="mx-plot" id="matrix-plot-box" aria-describedby="matrix-inspect"></figure>
+        <aside class="mx-side" aria-label="Dot details and where you land">
+          <div class="mx-inspect" id="matrix-inspect" aria-live="polite">
+            <p class="fine" id="matrix-inspect-hint">Hover or tap a dot to see who it is.</p>
+            <dl class="mx-readout" id="matrix-readout" hidden>
+              <dt class="vh">Who</dt><dd class="mx-who" id="mx-r-who"></dd>
+              <dt class="vh">Archetype</dt><dd id="mx-r-arch"></dd>
+              <dt class="vh">Source</dt><dd><span class="mx-tag" id="mx-r-src"></span></dd>
+              <dt class="vh">Swearing</dt><dd class="mx-num" id="mx-r-swear"></dd>
+              <dt class="vh">Spend</dt><dd class="mx-num" id="mx-r-spend"></dd>
+            </dl>
+          </div>
+          <div class="mx-where" id="matrix-where" hidden>
+            <h2>Where you land</h2>
+            <ul id="matrix-where-list"></ul>
+          </div>
+          <p class="mx-legend fine" aria-hidden="true"><span><i class="k-cli"></i>CLI logs</span><span><i class="k-chat"></i>Chat exports</span><span><i class="k-you"></i>You</span></p>
+        </aside>
+      </div>
+
+      <section class="mx-board" aria-labelledby="board-title">
+        <h2 id="board-title">Leaderboards</h2>
+        <div class="seg mx-tabs" id="board-tabs" role="tablist" aria-label="Leaderboards"></div>
+        <ol class="mx-rows" id="board-rows" role="tabpanel" aria-labelledby="board-title"></ol>
+        <p class="fine" id="board-empty" hidden>Nobody on this board yet.</p>
+      </section>
     </div>
   </section>
 </main>
@@ -177,6 +243,39 @@
       <button class="btn quiet" type="button" id="save-sheet-close">Close</button>
     </div>
   </div>
+</div>
+<div class="save-sheet mx-dialog" id="matrix-dialog" role="dialog" aria-modal="true" aria-labelledby="mxd-title" hidden>
+  <form class="mx-dialog-box" id="matrix-form" novalidate>
+    <h2 id="mxd-title">Plot me on the Matrix</h2>
+    <div id="mxd-demo" hidden>
+      <p id="mxd-why">This is the demo deck, with invented numbers, so it cannot go on the Matrix.</p>
+      <p>Make your own cards first: run <code>npx llm-wrapped</code> on a laptop, or paste a ChatGPT / Claude reply on a phone. Then come back and plot your dot.</p>
+      <div class="row">
+        <button class="btn primary" type="button" id="mxd-start">Make my own cards</button>
+        <button class="btn quiet" type="button" data-mxd-close>Close</button>
+      </div>
+    </div>
+    <div id="mxd-real">
+      <p class="fine">Sends one small record of summary numbers. This browser keeps a random key so you can update or remove your dot later.</p>
+      <label class="mxd-label" for="mxd-handle">Display handle</label>
+      <input id="mxd-handle" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="@handle" maxlength="31">
+      <label class="mxd-check"><input type="checkbox" id="mxd-anon"> Stay anonymous (plot my dot without a handle)</label>
+      <p class="fine" id="mxd-anon-note" hidden>Your dot gets a new id and loses its handle. Previously published data may already have been copied.</p>
+      <details class="mxd-inspect">
+        <summary id="mxd-size">Inspect the exact bytes sent</summary>
+        <pre id="mxd-json"></pre>
+      </details>
+      <p class="fine" id="mxd-ephemeral" hidden>This browser cannot keep its removal key (private mode or blocked storage). Once you close this tab you can no longer remove or update this dot.</p>
+      <div class="row">
+        <button class="btn primary" type="submit" id="mxd-submit">Plot me on the Matrix</button>
+        <button class="btn quiet" type="button" data-mxd-close>Cancel</button>
+      </div>
+    </div>
+    <div class="row" id="mxd-remove-row" hidden>
+      <button class="btn quiet" type="button" id="mxd-remove">Remove my dot</button>
+    </div>
+    <p class="fine bad" id="mxd-error" role="alert" hidden></p>
+  </form>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <input id="file" type="file" accept=".json,.zip,application/json,application/zip" hidden>

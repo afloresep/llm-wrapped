@@ -1,5 +1,6 @@
-// App controller. Decodes #d=, then shows either the landing page, the one-card story or the
-// Share Studio grid. No network calls besides this page's own static files.
+// App controller. Decodes #d=, then shows either the landing page, the one-card story, the
+// Share Studio grid or the opt-in Community Matrix. No network calls besides this page's own static
+// files, until the person opens the Matrix (src/matrix.js is the only module that talks to it).
 import { canonicalShare, decodeHash, encodeHash, unpackShare, cleanHandle } from './hash.js';
 import { CARDS, COMPASSES, COMPASS_KEYS, CARD_CSS, renderCard, fitCard, cardSize, cardName, tok } from './cards.js';
 import { cardToPng, saveBlob, zipStore, inlineFontCss, isMobilePhone, blobToDataUrl } from './export-png.js';
@@ -7,6 +8,13 @@ import { DEMO_SHARE } from './demo-data.js';
 import { roastPromptFromFacts, sanitizeAgentRoast } from './core/roast.js';
 import { importFile, parsePromptReply, memoryPrompt } from './web-import.js';
 import { commentary, quizFor, judgeQuiz } from './story.js';
+import { MATRIX_API } from './matrix-config.js';
+import {
+  MATRIX_YEAR, SOURCE_FILTERS, BOARDS, SERVER_POINT_CAP, compassKeys, getClientId, getSubmittedId, hasSubmitted, setSubmitted,
+  canPersistClientId, getAnonPreference, setAnonPreference, inspectorJson,
+  buildSubmission, matrixHandle, computePercentiles, computeLeaderboards, describePoint, filterPoints, renderMatrixSvg,
+  renderMatrixCardHtml, nearestPoint, isMatrixConfigured, fetchMatrix, submitMatrix, deleteMatrix,
+} from './matrix.js';
 
 const $ = (id) => document.getElementById(id);
 const COFFEE = 'https://buymeacoffee.com/afloresep';
@@ -19,7 +27,8 @@ const state = {
   index: 0,
   compass: 'command',
   theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
-  mode: 'story', // 'story' | 'studio'
+  mode: 'story', // 'story' | 'studio' | 'matrix'
+  matrixFrom: null, // the deck view the Matrix was opened from (null: from the landing page)
   quiz: {}, // card id -> { guess } | { skipped: true }: answered or skipped, it stays open for this visit
   quizOff: false, // deep links, the studio and ?quiz=0 never wait for a guess
 };
@@ -184,6 +193,7 @@ function renderStory(direction = 0) {
   $('context').hidden = !!quiz; // nothing about a card is offered before its guess
   $('compass-seg').hidden = !card.compass;
   $('roast-tools').hidden = card.id !== 'odds';
+  $('plot-me').hidden = card.id !== 'compass';
   if (card.id !== 'odds') closeRoastPanel();
   $('note').innerHTML = quiz ? QUIZ_NOTE : noteHtml(card.id);
   frame.hidden = !!quiz;
@@ -266,9 +276,16 @@ function segButtons(container) {
 
 function render() {
   const hasData = !!state.view;
-  $('app').dataset.view = hasData ? state.mode : 'landing';
-  $('landing').hidden = hasData;
-  $('deck').hidden = !hasData;
+  const matrix = state.mode === 'matrix';
+  $('app').dataset.view = matrix ? 'matrix' : hasData ? state.mode : 'landing';
+  $('landing').hidden = hasData || matrix;
+  $('deck').hidden = !hasData || matrix;
+  $('matrix').hidden = !matrix;
+  syncPlotButtons();
+  if (matrix) {
+    renderMatrix();
+    return;
+  }
   if (!hasData) return;
   document.title = `LLM Wrapped ${state.view.year}${state.view.handle ? ` · ${state.view.handle}` : ''}`;
   $('year').textContent = state.view.year;
@@ -299,7 +316,7 @@ function setTheme(theme) {
   document.querySelector('meta[name="theme-color"]').content = state.theme === 'dark' ? '#0E0F11' : '#E9E5DA';
   try { localStorage.setItem('llm-wrapped-theme', state.theme); } catch { /* private mode */ }
   for (const b of document.querySelectorAll('[data-action="theme"]')) b.setAttribute('aria-pressed', String(state.theme === 'dark'));
-  if (state.view) render();
+  if (state.view || state.mode === 'matrix') render();
   else renderPeek();
 }
 
@@ -308,9 +325,15 @@ let hashWrite = 0;
 let ownHash = null;
 /** Rewrite the URL fragment from the current state (replaceState: no history entries, no reload). */
 function syncHash() {
-  if (!state.view) return;
+  if (!state.view) {
+    if (state.mode !== 'matrix') return;
+    ++hashWrite;
+    ownHash = `#matrix${state.compass !== 'command' ? `&compass=${state.compass}` : ''}`;
+    history.replaceState(null, '', ownHash);
+    return;
+  }
   const mine = ++hashWrite;
-  const tail = `${state.index ? `&card=${state.index + 1}` : ''}${state.compass !== 'command' ? `&compass=${state.compass}` : ''}${state.mode === 'studio' ? '&view=studio' : ''}`;
+  const tail = `${state.index ? `&card=${state.index + 1}` : ''}${state.compass !== 'command' ? `&compass=${state.compass}` : ''}${state.mode === 'studio' ? '&view=studio' : state.mode === 'matrix' ? '&view=matrix' : ''}`;
   const write = (head) => {
     if (mine !== hashWrite) return;
     ownHash = `#${head}${tail}`;
@@ -320,7 +343,7 @@ function syncHash() {
   else encodeHash(state.share).then((enc) => write(`d=${enc}`));
 }
 
-function loadShare(share, { demo = false, params = new URLSearchParams() } = {}) {
+function loadShare(share, { demo = false, params = new URLSearchParams(), initial = false } = {}) {
   share = canonicalShare(share);
   const view = unpackShare(share); // throws on anything that is not a share object
   state.share = share;
@@ -329,26 +352,45 @@ function loadShare(share, { demo = false, params = new URLSearchParams() } = {})
   const card = Number(params.get('card'));
   state.index = Number.isInteger(card) && card >= 1 && card <= CARDS.length ? card - 1 : 0;
   state.compass = COMPASS_KEYS.includes(params.get('compass')) ? params.get('compass') : 'command';
-  state.mode = params.get('view') === 'studio' ? 'studio' : 'story';
+  state.mode = ['studio', 'matrix'].includes(params.get('view')) ? params.get('view') : 'story';
+  state.matrixFrom = state.mode === 'matrix' ? 'story' : null;
   // a link to one card, the studio and ?quiz=0 (or &quiz=0) go straight to the cards
   state.quiz = {};
-  state.quizOff = params.has('card') || state.mode === 'studio' || params.get('quiz') === '0' || new URLSearchParams(location.search).get('quiz') === '0';
+  state.quizOff = params.has('card') || state.mode !== 'story' || params.get('quiz') === '0' || new URLSearchParams(location.search).get('quiz') === '0';
   $('quiz').dataset.quiz = '';
   shownIndex = -1;
   notice(null);
   render();
+  // a &view=matrix link opened in a running tab asks for the Matrix; on first load the shell stays
+  // local until "Load 2026 Community Matrix" is pressed (zero requests on page load)
+  if (state.mode === 'matrix' && !initial) loadMatrix();
 }
 
-async function route() {
+/** `initial` is true only for the first route() at page load (hashchange passes an Event). */
+async function route({ initial = false } = {}) {
   if (location.hash === ownHash) return; // our own replaceState
   const raw = location.hash.replace(/^#/, '');
   const params = new URLSearchParams(raw.startsWith('demo') ? raw.replace(/^demo&?/, '') : raw);
   if (params.get('theme') === 'dark' || params.get('theme') === 'light') setTheme(params.get('theme'));
+  if (raw === 'matrix' || raw.startsWith('matrix&')) {
+    // the Matrix on its own, straight from the landing page: no cards needed
+    const mp = new URLSearchParams(raw.replace(/^matrix&?/, ''));
+    state.share = state.view = null;
+    state.demo = false;
+    state.matrixFrom = null;
+    state.mode = 'matrix';
+    if (COMPASS_KEYS.includes(mp.get('compass'))) state.compass = mp.get('compass');
+    notice(null);
+    render();
+    if (!initial) loadMatrix(); // the landing link sets #matrix: a click, so fetch. A pasted #matrix URL waits for Load.
+    return;
+  }
   if (raw === 'demo' || raw.startsWith('demo&') || new URLSearchParams(location.search).has('demo')) {
-    loadShare(structuredClone(DEMO_SHARE), { demo: true, params });
+    loadShare(structuredClone(DEMO_SHARE), { demo: true, params, initial });
     return;
   }
   const data = params.get('d');
+  if (state.mode === 'matrix' && !data) state.mode = 'story'; // leaving a landing-page Matrix
   if (!data) {
     state.share = state.view = null;
     render();
@@ -356,7 +398,7 @@ async function route() {
     return;
   }
   try {
-    loadShare(await decodeHash(data), { params });
+    loadShare(await decodeHash(data), { params, initial });
   } catch {
     state.share = state.view = null;
     render();
@@ -581,6 +623,385 @@ async function downloadAll(button) {
   });
 }
 
+// ───────────────────────────── community matrix (opt-in) ─────────────────────────────
+// Nothing below runs until the person opens the Matrix view or presses a "Plot me" button.
+const MX_SIZE = 560; // the plot's SVG units; CSS scales it to the column
+// data: the response for `source`; cache: one response per source filter for this visit;
+// armed: the person has asked for the Matrix at least once (before that, nothing is requested)
+const mx = { data: null, cache: {}, armed: false, loading: false, error: null, source: 'all', board: 'sweariest', selected: null };
+let mxRequest = 0;
+let matrixBusy = false; // one submit or delete at a time, shared by both buttons
+
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+};
+
+function syncPlotButtons() {
+  const done = hasSubmitted();
+  const label = done ? 'View my dot on Matrix' : 'Plot me on the Matrix';
+  $('studio-plot').textContent = label;
+  // the dock is narrow on a phone: a short label there, the full one as the accessible name
+  $('plot-me').replaceChildren(el('span', 'long', label), el('span', 'short', done ? 'My dot' : 'Plot me'));
+  $('plot-me').setAttribute('aria-label', label);
+  $('matrix-plot').textContent = done ? 'Update / Remove my dot' : 'Plot my dot';
+}
+
+/** Open the Matrix view (and with `dialog`, the submission dialog). This is the first network request. */
+function openMatrix({ dialog = false } = {}) {
+  if (state.mode !== 'matrix') state.matrixFrom = state.view ? state.mode : null;
+  state.mode = 'matrix';
+  closeRoastPanel();
+  render();
+  syncHash();
+  window.scrollTo(0, 0);
+  loadMatrix();
+  if (dialog) openMatrixDialog();
+}
+function closeMatrix() {
+  closeMatrixDialog();
+  if (!state.view) return goHome();
+  state.mode = state.matrixFrom === 'studio' ? 'studio' : 'story';
+  shownIndex = -1;
+  render();
+  syncHash();
+  window.scrollTo(0, 0);
+}
+function goHome() {
+  history.pushState(null, '', location.pathname + location.search.replace(/[?&]demo\b/, ''));
+  ownHash = null;
+  route();
+}
+
+async function loadMatrix({ force = false } = {}) {
+  if (!isMatrixConfigured(MATRIX_API)) {
+    mx.error = { code: 'unconfigured', message: 'The Community Matrix opens soon. Nothing was requested and nothing was sent.' };
+    renderMatrix();
+    return;
+  }
+  mx.armed = true;
+  if (force) mx.cache = {};
+  const source = mx.source;
+  if (mx.cache[source]) {
+    mx.data = mx.cache[source];
+    mx.error = null;
+    return renderMatrix();
+  }
+  const ticket = ++mxRequest;
+  mx.data = null; // never show one filter's dots under another filter's label
+  mx.loading = true;
+  mx.error = null;
+  renderMatrix();
+  try {
+    // the API filters, counts and ranks every source itself: each filter is its own request
+    const data = await fetchMatrix({ year: MATRIX_YEAR, source });
+    mx.cache[source] = data;
+    if (ticket === mxRequest && mx.source === source) mx.data = data;
+  } catch (e) {
+    if (ticket === mxRequest) mx.error = { code: e.code ?? 'network', message: e.message };
+  } finally {
+    if (ticket === mxRequest) {
+      mx.loading = false;
+      if (state.mode === 'matrix') renderMatrix();
+    }
+  }
+}
+
+/** Your dot: the plotted one when this browser submitted, else a local preview from the loaded deck. */
+function myDot() {
+  const id = getSubmittedId();
+  const own = id ? mx.data?.points.find((p) => p.id === id) : null;
+  if (own) return { mine: own, label: own.handle ?? 'You' };
+  if (!state.view || state.demo) return { mine: null, label: null };
+  try {
+    return { mine: buildSubmission(state.view, { clientId: '' }), label: 'You (preview)' };
+  } catch {
+    return { mine: null, label: null };
+  }
+}
+
+function matrixSeg(container, items, current, attr) {
+  container.replaceChildren(...items.map(({ key, label }) => {
+    const b = el('button', null, label);
+    b.type = 'button';
+    b.dataset[attr] = key;
+    b.setAttribute('aria-pressed', String(key === current));
+    return b;
+  }));
+}
+
+function renderMatrix() {
+  const points = filterPoints(mx.data?.points ?? [], mx.source);
+  const { mine, label } = myDot();
+  const compass = state.compass;
+  const configured = isMatrixConfigured(MATRIX_API);
+  const idle = !mx.data && !mx.loading && !mx.error; // nothing requested yet
+  document.title = 'LLM Wrapped 2026 · Community Matrix';
+  $('matrix-back').textContent = !state.view ? 'Back to the start' : state.matrixFrom === 'studio' ? 'Back to the Studio' : 'Back to the cards';
+  $('matrix-load-row').hidden = !(idle && configured);
+  // header count
+  const total = mx.data ? mx.data.total : 0;
+  const c = mx.data?.counts_by_source;
+  $('matrix-count').textContent = mx.loading && !mx.data
+    ? 'Opening the Matrix…'
+    : mx.data
+      ? `${int(total)} real ${total === 1 ? 'dev' : 'devs'} plotted${mx.source === 'all' && c ? ` · ${int(c.cli)} from CLI logs · ${int(c.export + c.memory)} from chats` : ''}`
+      : mx.error?.code === 'unconfigured' || !configured ? 'Opening soon'
+        : idle ? 'Not loaded yet. Nothing is requested until you press Load.' : 'Not reachable right now';
+  const status = $('matrix-status');
+  status.textContent = mx.error?.message ?? '';
+  status.classList.toggle('bad', !!mx.error && mx.error.code !== 'unconfigured');
+  status.hidden = !mx.error;
+  $('matrix-png').disabled = !mx.data;
+  // controls
+  matrixSeg($('matrix-source'), SOURCE_FILTERS, mx.source, 'mxSource');
+  matrixSeg($('matrix-compass'), COMPASS_KEYS.map((key) => ({ key, label: COMPASSES[key].title.split(' ')[0] })), compass, 'mxCompass');
+  // the plot
+  const box = $('matrix-plot-box');
+  box.setAttribute('aria-busy', String(mx.loading));
+  box.innerHTML = renderMatrixSvg({ points, mine, compassKey: compass, theme: state.theme, width: MX_SIZE, height: MX_SIZE, medians: mx.data?.medians ?? null, mineLabel: label });
+  const still = mx.selected && points.find((p) => p.id === mx.selected);
+  showPoint(still ?? null);
+  // where you land
+  const where = $('matrix-where');
+  where.hidden = !mine;
+  if (mine) {
+    const pc = computePercentiles(mine, points, compass);
+    const list = $('matrix-where-list');
+    list.replaceChildren(...(pc.enough
+      ? [...pc.items.map((it) => {
+          const li = el('li');
+          li.append(el('span', null, it.label), el('b', null, `${it.pct}%`));
+          li.setAttribute('aria-label', it.text);
+          return li;
+        }), el('li', 'fine', `${getSubmittedId() ? 'Your dot' : 'Your loaded cards'}, against ${int(pc.n)} other plotted ${pc.n === 1 ? 'dev' : 'devs'}.`),
+        ...(mx.data?.sampled ? [el('li', 'fine', `Based on the latest ${int(SERVER_POINT_CAP)} plotted devs`)] : [])]
+      : [el('li', 'fine', mx.data ? 'Your percentiles appear once three or more devs are plotted here.' : 'Your percentiles appear when the Matrix loads.')]));
+  }
+  // leaderboards: the API's own, ranked over everyone (not only the plotted dots)
+  const boards = mx.data?.leaderboards ?? computeLeaderboards(points);
+  const tabs = $('board-tabs');
+  tabs.replaceChildren(...BOARDS.map(({ key, label: text }) => {
+    const b = el('button', null, text);
+    b.type = 'button';
+    b.setAttribute('role', 'tab');
+    b.dataset.board = key;
+    b.setAttribute('aria-selected', String(key === mx.board));
+    b.setAttribute('aria-pressed', String(key === mx.board));
+    return b;
+  }));
+  const rows = boards[mx.board] ?? [];
+  const minePlotted = getSubmittedId();
+  $('board-rows').replaceChildren(...rows.map((r) => {
+    const li = el('li', r.id === minePlotted ? 'mine' : null);
+    const who = el('span', 'who');
+    who.append(el('span', null, r.who), el('span', 'mx-tag', r.source));
+    const stat = el('span', 'stat');
+    stat.append(el('b', null, r.metric));
+    if (r.secondary) stat.append(el('small', null, r.secondary));
+    li.append(el('span', 'rank', String(r.rank)), who, stat);
+    if (r.id === minePlotted) li.setAttribute('aria-label', `You, rank ${r.rank}`);
+    return li;
+  }));
+  $('board-empty').hidden = rows.length > 0 || !mx.data;
+}
+
+/** Fill the readout for one dot, or show the hint. Every value goes in as text. */
+function showPoint(p) {
+  for (const hot of $('matrix-plot-box').querySelectorAll('circle.hot')) hot.classList.remove('hot');
+  mx.selected = p?.id ?? null;
+  $('matrix-readout').hidden = !p;
+  $('matrix-inspect-hint').hidden = !!p;
+  if (!p) return;
+  const d = describePoint(p, state.compass);
+  $('mx-r-who').textContent = d.who;
+  $('mx-r-arch').textContent = d.archetype;
+  $('mx-r-src').textContent = d.source;
+  $('mx-r-swear').textContent = d.swear;
+  $('mx-r-spend').textContent = d.spend;
+  $('matrix-plot-box').querySelector(`circle[data-point-id="${CSS.escape(p.id)}"]`)?.classList.add('hot');
+}
+
+function pickPoint(e) {
+  const box = $('matrix-plot-box');
+  const rect = box.getBoundingClientRect();
+  if (!rect.width) return;
+  const k = MX_SIZE / rect.width;
+  const radius = (e.pointerType === 'mouse' ? 12 : 22) * k;
+  const p = nearestPoint(filterPoints(mx.data?.points ?? [], mx.source), state.compass, (e.clientX - rect.left) * k, (e.clientY - rect.top) * k, { width: MX_SIZE, height: MX_SIZE, radius });
+  if (p || e.type === 'click') showPoint(p);
+}
+
+async function downloadMatrix(button) {
+  if (!mx.data) return;
+  await withBusy(button, 'Rendering…', async () => {
+    const points = filterPoints(mx.data.points, mx.source);
+    const { mine, label } = myDot();
+    const host = document.createElement('div');
+    host.className = 'offscreen';
+    host.innerHTML = renderMatrixCardHtml({
+      points, mine, compassKey: state.compass, theme: state.theme, sourceFilter: mx.source,
+      total: mx.data.total,
+      percentiles: mine ? computePercentiles(mine, points, state.compass) : null,
+      medians: mx.data.medians, mineLabel: label,
+    });
+    document.body.appendChild(host);
+    let blob;
+    try {
+      blob = await cardToPng(host.firstElementChild, { scale: 2 });
+    } finally {
+      host.remove();
+    }
+    const name = `llm-wrapped-${MATRIX_YEAR}-community-matrix-${compassKeys(state.compass).app}.png`;
+    if (isMobilePhone()) await openSaveSheet(blob, name);
+    else saveBlob(blob, name);
+    savedToast('1080 × 1080 PNG');
+  });
+}
+
+// ── the opt-in dialog ──
+let dialogReturn = null;
+const dialogOpen = () => !$('matrix-dialog').hidden;
+function mxError(message) {
+  $('mxd-error').textContent = message ?? '';
+  $('mxd-error').hidden = !message;
+}
+/**
+ * The exact body that would be sent, shown before anything is sent. The inspector masks the
+ * private browser key (a screenshot must never leak it); the byte count is the real body's.
+ */
+function previewSubmission() {
+  const raw = $('mxd-handle').value.trim();
+  const anonymous = $('mxd-anon').checked;
+  $('mxd-handle').disabled = anonymous;
+  $('mxd-handle').toggleAttribute('aria-invalid', !anonymous && matrixHandle(raw) === undefined);
+  $('mxd-anon-note').hidden = !(anonymous && hasSubmitted());
+  const payload = buildSubmission(state.view, { handle: matrixHandle(raw) ?? null, anonymous, clientId: getClientId() });
+  const json = JSON.stringify(payload);
+  $('mxd-size').textContent = `Inspect the exact ${new TextEncoder().encode(json).length} bytes sent`;
+  $('mxd-json').textContent = inspectorJson(payload);
+  return payload;
+}
+function openMatrixDialog() {
+  dialogReturn = document.activeElement;
+  const real = !!state.view && !state.demo;
+  $('mxd-demo').hidden = real;
+  $('mxd-real').hidden = !real;
+  $('mxd-why').textContent = state.demo ? 'This is the demo deck, with invented numbers, so it cannot go on the Matrix.' : 'There are no cards loaded in this tab yet.';
+  const done = hasSubmitted();
+  // removing your dot never needs a deck: it is offered whenever this browser plotted one
+  $('mxd-remove-row').hidden = !done;
+  $('mxd-title').textContent = !real ? (done ? 'Your dot on the Matrix' : 'Plot your own dot') : done ? 'Update or remove my dot' : 'Plot me on the Matrix';
+  mxError(null);
+  if (real) {
+    $('mxd-handle').value = state.view.handle ?? '';
+    $('mxd-anon').checked = getAnonPreference(); // updating an anonymous dot never reveals the deck's handle
+    $('mxd-ephemeral').hidden = canPersistClientId();
+    $('mxd-submit').textContent = done ? 'Update my dot' : 'Plot me on the Matrix';
+    $('matrix-form').querySelector('details').open = false;
+    previewSubmission();
+  }
+  $('matrix-dialog').hidden = false;
+  (real ? $('mxd-handle') : $('mxd-start')).focus();
+}
+function closeMatrixDialog() {
+  if (!dialogOpen()) return;
+  $('matrix-dialog').hidden = true;
+  if (dialogReturn?.isConnected) dialogReturn.focus({ preventScroll: true });
+  dialogReturn = null;
+}
+
+/** Run one Matrix write. Submit and delete share the lock, so their requests can never overlap. */
+async function withMatrixLock(button, label, work) {
+  if (matrixBusy) return;
+  matrixBusy = true;
+  const buttons = [$('mxd-submit'), $('mxd-remove')];
+  const before = button.textContent;
+  for (const b of buttons) b.disabled = true;
+  button.textContent = label;
+  try {
+    await work();
+  } catch (e) {
+    mxError(String(e?.message ?? e));
+  } finally {
+    matrixBusy = false;
+    for (const b of buttons) b.disabled = false;
+    button.textContent = before;
+  }
+}
+
+async function submitDot() {
+  if (!state.view || state.demo || matrixBusy) return;
+  const raw = $('mxd-handle').value.trim();
+  const anonymous = $('mxd-anon').checked;
+  if (!anonymous && matrixHandle(raw) === undefined) return mxError('On the Matrix a handle is up to 30 letters, digits or underscores. Edit it, or tick "Stay anonymous".');
+  if (!isMatrixConfigured(MATRIX_API)) return mxError('The Community Matrix opens soon. Nothing was sent.');
+  const payload = previewSubmission();
+  await withMatrixLock($('mxd-submit'), 'Plotting…', async () => {
+    const res = await submitMatrix({ payload });
+    setSubmitted(res.id);
+    setAnonPreference(anonymous);
+    closeMatrixDialog();
+    syncPlotButtons();
+    toast(res.updated ? 'Your dot moved. Only the summary numbers you inspected were sent.' : 'You are on the Matrix. Only the summary numbers you inspected were sent.', 6000);
+    if (state.mode === 'matrix') await loadMatrix({ force: true });
+    else openMatrix();
+  });
+}
+async function removeDot() {
+  if (matrixBusy) return;
+  if (!isMatrixConfigured(MATRIX_API)) return mxError('The Community Matrix opens soon. Nothing was sent.');
+  await withMatrixLock($('mxd-remove'), 'Removing…', async () => {
+    const res = await deleteMatrix({ clientId: getClientId() });
+    if (!res?.ok) return mxError('The Matrix did not confirm the removal. Try again in a minute.');
+    setSubmitted(null); // only once the server answered: a failed request keeps the way to retry
+    closeMatrixDialog();
+    syncPlotButtons();
+    toast(res.deleted === true ? 'Removed your dot from the Community Matrix.' : 'No saved dot was found on the Matrix.', 5000);
+    if (state.mode === 'matrix') await loadMatrix({ force: true });
+  });
+}
+
+function wireMatrix() {
+  $('open-matrix').addEventListener('click', () => { location.hash = 'matrix'; });
+  $('matrix-open').addEventListener('click', () => openMatrix());
+  for (const id of ['plot-me', 'studio-plot']) $(id).addEventListener('click', () => openMatrix({ dialog: !hasSubmitted() }));
+  $('matrix-plot').addEventListener('click', openMatrixDialog);
+  $('matrix-back').addEventListener('click', closeMatrix);
+  $('matrix-home').addEventListener('click', (e) => { e.preventDefault(); closeMatrixDialog(); goHome(); });
+  $('matrix-png').addEventListener('click', (e) => downloadMatrix(e.currentTarget));
+  $('matrix-load').addEventListener('click', () => loadMatrix()); // the explicit ask after landing on #matrix
+  $('matrix').addEventListener('click', (e) => {
+    const src = e.target.closest('button[data-mx-source]');
+    if (src) {
+      mx.source = src.dataset.mxSource;
+      mx.selected = null;
+      if (mx.armed) loadMatrix(); // each filter is fetched once per visit, then served from memory
+      else renderMatrix();
+    }
+    const cmp = e.target.closest('button[data-mx-compass]');
+    if (cmp) { state.compass = cmp.dataset.mxCompass; renderMatrix(); syncHash(); }
+    const tab = e.target.closest('button[data-board]');
+    if (tab) { mx.board = tab.dataset.board; renderMatrix(); $('board-tabs').querySelector(`[data-board="${mx.board}"]`)?.focus(); }
+  });
+  const box = $('matrix-plot-box');
+  box.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') pickPoint(e); });
+  box.addEventListener('click', pickPoint);
+  // dialog
+  $('matrix-form').addEventListener('submit', (e) => { e.preventDefault(); submitDot(); });
+  $('matrix-form').addEventListener('input', () => { if (state.view && !state.demo) { mxError(null); previewSubmission(); } });
+  $('mxd-remove').addEventListener('click', removeDot);
+  $('mxd-start').addEventListener('click', () => { closeMatrixDialog(); goHome(); });
+  $('matrix-dialog').addEventListener('click', (e) => {
+    if (e.target === $('matrix-dialog') || e.target.closest('[data-mxd-close]')) closeMatrixDialog();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && dialogOpen()) { e.preventDefault(); closeMatrixDialog(); }
+  });
+}
+
 // ───────────────────────────── wiring ─────────────────────────────
 function wire() {
   // progress segments
@@ -757,10 +1178,9 @@ function wire() {
   });
   $('home').addEventListener('click', (e) => {
     e.preventDefault();
-    history.pushState(null, '', location.pathname + location.search.replace(/[?&]demo\b/, ''));
-    ownHash = null;
-    route();
+    goHome();
   });
+  wireMatrix();
 
   // drag and drop anywhere
   let depth = 0;
@@ -801,6 +1221,6 @@ wire();
 for (const b of document.querySelectorAll('[data-action="theme"]')) b.setAttribute('aria-pressed', String(state.theme === 'dark'));
 // text is measured to fit, so the first paint waits for the real fonts
 await Promise.all([document.fonts.load("800 20px 'Archivo'"), document.fonts.load("italic 500 20px 'Archivo'"), document.fonts.load("500 12px 'Martian Mono'")]).catch(() => {});
-await route();
+await route({ initial: true });
 document.documentElement.dataset.ready = 'true';
 inlineFontCss().catch(() => {}); // warm the exporter's font cache; a failure is reported on the first download
