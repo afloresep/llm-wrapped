@@ -21,7 +21,9 @@ const total4 = (r) => r.inp + r.cr + r.cw + r.out;
 
 /**
  * Union of scan-cache and raw transcript records for one profile, deduplicated on
- * `messageId:requestId` (first occurrence wins; one transcript line per content block repeats usage).
+ * `messageId:requestId`. Claude Code writes one transcript line per content block, each repeating the
+ * usage, and an early line can carry a provisional output_tokens that a later line raises, so the
+ * record keeps the largest value seen for each field (independent of the order files are walked in).
  */
 export function collectRecords(guard, root, scan) {
   const projects = join(root, 'projects');
@@ -76,8 +78,6 @@ export function collectRecords(guard, root, scan) {
       const u = m.usage;
       if (!u || !m.model || m.model === '<synthetic>') return;
       const key = `${m.id}:${o.requestId}`;
-      if (rawSeen.has(key)) return;
-      rawSeen.add(key);
       const rec = {
         ts: parseIso(o.timestamp),
         model: m.model,
@@ -92,15 +92,24 @@ export function collectRecords(guard, root, scan) {
         sub,
       };
       const old = recs.get(key);
-      if (old) {
+      if (!old) {
+        recs.set(key, rec);
+        rawSeen.add(key);
+        stats.raw_only_records++;
+        return;
+      }
+      if (!rawSeen.has(key)) {
+        // first transcript line for a record the scan cache already holds
+        rawSeen.add(key);
         if (old.inp !== rec.inp || old.cr !== rec.cr || old.cw !== rec.cw || old.out !== rec.out) stats.mismatch++;
         stats.in_both++;
-        old.cw1h = Math.max(old.cw1h, rec.cw1h);
-        old.cwd ??= rec.cwd;
-      } else {
-        recs.set(key, rec);
-        stats.raw_only_records++;
       }
+      old.inp = Math.max(old.inp, rec.inp);
+      old.cr = Math.max(old.cr, rec.cr);
+      old.cw = Math.max(old.cw, rec.cw);
+      old.out = Math.max(old.out, rec.out);
+      old.cw1h = Math.max(old.cw1h, rec.cw1h);
+      old.cwd ??= rec.cwd;
     });
   }
   return { recs: [...recs.values()], stats };

@@ -1,8 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, symlinkSync, rmSync, readdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdirSync, mkdtempSync, symlinkSync, rmSync, readdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -330,6 +330,39 @@ test('dedup: scan-cache and raw transcript records are unioned, never summed', (
   assert.equal(recs.length, 3, 'msgA once, msgB from the transcript, msgOld only from the cache');
   assert.equal(stats.in_both, 1);
   assert.equal(recs.reduce((a, r) => a + r.inp + r.cr + r.cw + r.out, 0), 1185 + 10);
+});
+
+test('dedup: a later line of the same response with a higher output_tokens wins, in any file order', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'llm-wrapped-dedup-'));
+  try {
+    const dir = join(tmp, '.claude', 'projects', '-home-u-proj');
+    mkdirSync(dir, { recursive: true });
+    const line = (out, block, session = 's1') =>
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: '2026-05-03T10:00:00.000Z',
+        sessionId: session,
+        requestId: 'reqP',
+        message: { id: 'msgP', model: 'claude-opus-5', content: [{ type: block }], usage: { input_tokens: 3, cache_read_input_tokens: 500, cache_creation_input_tokens: 40, output_tokens: out } },
+      });
+    // one response, three content blocks: the early lines carry a provisional output count
+    writeFileSync(join(dir, 'a.jsonl'), [line(1, 'thinking'), line(2, 'text'), line(90, 'tool_use')].join('\n') + '\n');
+    // the same response copied into another session file (resume/fork), provisional value only
+    writeFileSync(join(dir, 'b.jsonl'), line(1, 'thinking', 's2') + '\n');
+    const { recs, stats } = collectRecords(createGuard({ home: tmp }), join(tmp, '.claude'), null);
+    assert.equal(recs.length, 1, 'one response, counted once');
+    assert.deepEqual([recs[0].inp, recs[0].cr, recs[0].cw, recs[0].out], [3, 500, 40, 90]);
+    assert.equal(stats.raw_only_records, 1);
+
+    // the scan cache recorded the provisional value: the transcript's final value still wins, once
+    const scan = { models: ['claude-opus-5'], sessions: ['s1'], files: { [join(dir, 'a.jsonl')]: { p: 'claude', r: [[Date.parse('2026-05-03T10:00:00Z'), 0, 0, 3, 500, 40, 1, 0, 'msgP:reqP']] } } };
+    const merged = collectRecords(createGuard({ home: tmp }), join(tmp, '.claude'), scan);
+    assert.equal(merged.recs.length, 1);
+    assert.equal(merged.recs[0].out, 90);
+    assert.equal(merged.stats.in_both, 1, 'counted as in both once, not once per line');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('dedup: stats-cache overcount is corrected by the factor measured on the overlap window', () => {
