@@ -1015,7 +1015,7 @@ test('viewer: static, self-contained, works offline (no external URLs, fonts sel
   const sources = ['index.html', 'styles.css', ...readdirSync(join(web_, 'src')).filter((f) => f.endsWith('.js')).map((f) => `src/${f}`), ...readdirSync(join(web_, 'src/core')).map((f) => `src/core/${f}`)];
   // three outbound links, all plain <a href>: the coffee page and the two header icons, plus the X
   // profile prefix that Leaderboard handles link to (matrix.js builds it only for a valid handle)
-  const allowed = /^https:\/\/buymeacoffee\.com\/afloresep$|^https:\/\/x\.com\/afloresep$|^https:\/\/x\.com\/$|^https:\/\/github\.com\/afloresep\/llm-wrapped$|^http:\/\/www\.w3\.org\//;
+  const allowed = /^https:\/\/buymeacoffee\.com\/afloresep$|^https:\/\/x\.com\/afloresep$|^https:\/\/x\.com\/$|^https:\/\/github\.com\/afloresep\/llm-wrapped$|^https:\/\/unavatar\.io(?:\/x\/)?;?$|^http:\/\/www\.w3\.org\//;
   for (const f of sources) {
     const code = readFileSync(join(web_, f), 'utf8');
     for (const [url] of code.matchAll(/https?:\/\/[^\s"'`<>)\\]+/g)) {
@@ -1958,10 +1958,9 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(page)[1];
   const connect = /(?:^|; )connect-src ([^;]+)/.exec(policy)[1].trim().split(/\s+/);
   assert.deepEqual(connect, MATRIX_API ? ["'self'", MATRIX_API] : ["'self'"], 'connect-src is the page plus, at most, the Matrix API');
-  // images: the page, data/blob URLs for exports, and only our own Worker for avatars (no third party)
+  // images: the page, data/blob URLs for exports, and unavatar.io for opt-in Leaderboard X avatars
   const img = /(?:^|; )img-src ([^;]+)/.exec(policy)[1].trim().split(/\s+/);
-  assert.deepEqual(img, ["'self'", 'data:', 'blob:', 'https://llm-wrapped-matrix.afloresep01.workers.dev']);
-  assert.ok(MATRIX_API === '' || img.includes(MATRIX_API), 'avatars come from the Matrix API origin');
+  assert.deepEqual(img, ["'self'", 'data:', 'blob:', 'https://unavatar.io']);
   assert.match(policy, /(?:^|; )script-src 'self'(?:;|$)/);
   assert.ok(headers.includes(`Content-Security-Policy: ${policy}; frame-ancestors 'none'`));
   // no inline script, no way to point the page at another API from the URL
@@ -2092,9 +2091,9 @@ test('leaderboard: renderMiniCompassSvg draws four quadrants, a crosshair and th
 
 test('leaderboard: avatars and X links exist only for handles the Matrix accepts', () => {
   const base = 'https://matrix.example.test';
-  assert.equal(matrix.avatarUrl('@old_king', base), 'https://matrix.example.test/api/avatar/old_king');
-  assert.equal(matrix.avatarUrl('sam', `${base}/`), 'https://matrix.example.test/api/avatar/sam');
-  assert.equal(matrix.avatarUrl('@dev'), MATRIX_API ? `${MATRIX_API}/api/avatar/dev` : null, 'defaults to our own Worker');
+  assert.equal(matrix.avatarUrl('@old_king', base), 'https://unavatar.io/x/old_king?fallback=false');
+  assert.equal(matrix.avatarUrl('sam', `${base}/`), 'https://unavatar.io/x/sam?fallback=false');
+  assert.equal(matrix.avatarUrl('@dev'), MATRIX_API ? 'https://unavatar.io/x/dev?fallback=false' : null, 'uses unavatar.io when Leaderboard API is configured');
   assert.equal(matrix.xProfileUrl('@sam_99'), 'https://x.com/sam_99');
   const hostile = ['<img src=x onerror=alert(1)>', '@a.b', '@dash-ed', '@admin', '@Anonymous', 'javascript:alert(1)', '@../../etc', '@a/b', '@a?b=1', '@a#b', '@ spaced', null, undefined, '', '@', 'x'.repeat(31), 42, {}, ['@sam']];
   for (const bad of hostile) {
@@ -2224,7 +2223,7 @@ test('page: Leaderboard and Matrix tabs switch in place; landing, #leaderboard a
     // avatars and links: only the valid handle gets either, and the hostile one is plain "Anonymous"
     const nodes = walk($('board-rows'));
     const imgs = nodes.filter((n) => n.tagName === 'IMG');
-    assert.deepEqual(imgs.map((n) => n.src), ['https://matrix.example.test/api/avatar/good_dev']);
+    assert.deepEqual(imgs.map((n) => n.src), ['https://unavatar.io/x/good_dev?fallback=false']);
     assert.deepEqual([imgs[0].alt, imgs[0].loading, imgs[0].decoding, imgs[0].referrerPolicy, imgs[0].className], ['', 'lazy', 'async', 'no-referrer', 'lb-av-img']);
     await imgs[0].fire('error');
     assert.equal(imgs[0].hidden, true, 'a missing avatar hides, the monogram shows');
