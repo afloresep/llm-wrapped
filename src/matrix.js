@@ -592,7 +592,7 @@ export function renderMatrixCardHtml({ points = [], mine = null, compassKey = 'c
     filter.key !== 'cli' ? '<span><i class="k-chat"></i>Chat exports</span>' : '',
     mine ? `<span><i class="k-you"></i>${xml(mineLabel ?? mine.handle ?? 'You')}</span>` : '',
   ].join('');
-  const who = mine?.handle ?? `LLM Wrapped ${year}`;
+  const who = mine?.handle ?? 'by @afloresep';
   const label = `${year} Community Matrix, ${def.title}, ${plotted}`;
   return `<article class="aw-card mx-card ${t}" aria-label="${xml(label)}">
 <style>${MATRIX_CARD_CSS}</style>
