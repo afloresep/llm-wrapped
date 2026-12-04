@@ -1,10 +1,28 @@
-// List-price cost model. Works offline from the bundled snapshot (pricing-data.mjs);
-// models missing from the snapshot are looked up in T3 Code's usage-model-rates.json when present.
+// List-price cost model. Works offline from the bundled snapshot (pricing-data.mjs), then from a
+// small hand-verified table for models the snapshot does not carry yet, then from T3 Code's
+// usage-model-rates.json when present.
 import { join } from 'node:path';
 import { PRICING, PRICING_SNAPSHOT_DATE } from './pricing-data.mjs';
 
 const ZERO = { inp: 0, out: 0, cr: 0, cw: 0, cw1h: 0 };
 const LOCAL_MODEL = /ollama|qwen|llama|lmstudio|:\d+b\b|local/i;
+
+/**
+ * List prices checked by hand for models the generated snapshot does not carry, USD per 1M tokens:
+ * [input, output, cache_read, cache_write_5m]. Kept outside pricing-data.mjs so regenerating the
+ * snapshot never drops them.
+ *   glm-5.3-flash  https://docs.z.ai/guides/overview/pricing  (checked 2026-12-04)
+ * The DeepSeek V4 models Pi reports are already in the snapshot at the same published prices
+ * (deepseek-v4-flash 0.30/1.20/0.006, deepseek-v4-pro 1.32/3.96/0.044, checked 2026-12-04).
+ */
+const VERIFIED_PRICES = {
+  'glm-5.3-flash': [0.15, 0.5, 0.03, 0],
+};
+
+/** Agent CLIs spell model ids their own way: only aliases we can name exactly, never fuzzy matches. */
+const MODEL_ALIAS = {
+  'glm5.3-flash': 'glm-5.3-flash',
+};
 
 function fromSnapshot(row) {
   const [inp, out, cr, cw, cw1h] = row;
@@ -54,11 +72,18 @@ export function createPricing(guard = null) {
     if (cache.has(model)) return cache.get(model);
     const bare = String(model).split('/').pop();
     const undated = bare.replace(/-20\d{6}$/, '');
+    const alias = MODEL_ALIAS[undated] ?? MODEL_ALIAS[bare] ?? null;
     let rate = null;
     let note = null;
-    for (const key of [bare, undated]) {
+    for (const key of [bare, undated, alias]) {
+      if (!key) continue;
       if (PRICING[key]) {
         rate = fromSnapshot(PRICING[key]);
+        break;
+      }
+      if (VERIFIED_PRICES[key]) {
+        rate = fromSnapshot(VERIFIED_PRICES[key]);
+        note = 'priced from the verified list-price table (not in the bundled snapshot)';
         break;
       }
     }
@@ -68,7 +93,7 @@ export function createPricing(guard = null) {
     }
     if (!rate) {
       const doc = loadEnrichment();
-      const key = doc && [model, bare, undated, `gemini/${bare}`].find((k) => doc[k] && typeof doc[k] === 'object');
+      const key = doc && [model, bare, undated, alias, `gemini/${bare}`].filter(Boolean).find((k) => doc[k] && typeof doc[k] === 'object');
       if (key) {
         rate = fromLiteLLM(doc[key]);
         note = 'priced from the local T3 Code rate table (not in the bundled snapshot)';

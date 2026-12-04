@@ -96,10 +96,11 @@ export const PROVIDER_LABEL = {
   opencode: 'OpenCode',
   gemini: 'Gemini',
   grok: 'Grok',
+  pi: 'Pi',
   cursor: 'Cursor',
   other: 'Other',
 };
-export const PROVIDER_ORDER = ['claude', 'codex', 'antigravity', 'opencode', 'gemini', 'grok', 'cursor', 'other'];
+export const PROVIDER_ORDER = ['claude', 'codex', 'antigravity', 'opencode', 'gemini', 'grok', 'pi', 'cursor', 'other'];
 
 /**
  * Fold any provider instance / account / profile key into a merged vendor key.
@@ -113,6 +114,7 @@ export function foldProvider(key) {
   if (k.includes('opencode')) return 'opencode';
   if (k.includes('gemini')) return 'gemini';
   if (k.includes('grok') || k.includes('xai')) return 'grok';
+  if (k === 'pi' || k.includes('pi-coding')) return 'pi';
   if (k.includes('cursor')) return 'cursor';
   return 'other';
 }

@@ -190,6 +190,7 @@ const found = [
   sources.opencode ? 'OpenCode' : null,
   sources.gemini ? 'Gemini CLI' : null,
   sources.grok ? 'Grok' : null,
+  sources.pi ? 'Pi' : null,
   sources.t3 ? 'T3 Code' : null,
 ].filter(Boolean);
 say(`  ${ok} read-only scan      ${found.length ? found.join(', ') : 'no supported tools found'}`);

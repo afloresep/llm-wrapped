@@ -57,6 +57,7 @@ the URL `#hash`, which browsers never send anywhere.
 | OpenCode | `~/.local/share/opencode/opencode.db` |
 | Gemini CLI | `~/.gemini/tmp/*/chats/session-*.json` (best effort) |
 | Grok | `~/.grok/agent-host/sessions/*/usage.json` (token ledger) and `~/.grok/sessions/*/prompt_history.jsonl` (counts only) |
+| Pi | `~/.pi/agent/sessions/**/*.jsonl` (per-message token usage; counts only, no prompt text) |
 | T3 Code | `~/.t3/userdata/statev2.sqlite`: agent runs, sub-agents, tool calls, prompts, and tokens for providers with no log of their own (Antigravity) |
 
 Missing tools are skipped. Cursor only appears when driven through T3 Code. The editor database stays closed. It stores credentials, and its bubble token counters are not a per-turn ledger.
@@ -77,7 +78,7 @@ These are enforced in code (`src/fsguard.mjs`) and checked by the test suite.
   a list hard-coded in `src/prompts.mjs` (`yes`, `continue`, `fix it`, ...). A prompt counts as a
   command only when its whole text equals one of them, so nothing you typed can end up in the output.
 - **Profiles are merged.** Multiple accounts of one vendor are folded into that provider
-  (`Claude`, `Codex`, `Antigravity`, `OpenCode`, `Gemini`, `Grok`, `Cursor`). Profile and account names
+  (`Claude`, `Codex`, `Antigravity`, `OpenCode`, `Gemini`, `Grok`, `Pi`, `Cursor`). Profile and account names
   are never written.
 - **No network.** The CLI makes zero requests. Prices come from a snapshot bundled in the package.
 - **Share links are URL fragments.** `#d=...` is `base64url(deflate-raw(JSON))` of a summary
@@ -303,7 +304,7 @@ into `web/src/` by `scripts/sync-web.mjs`; the test suite fails when a copy is s
 bin/llm-wrapped.mjs      CLI entry point
 src/index.mjs           runs the adapters, merges providers, builds the payload
 src/fsguard.mjs         the only module that touches user data: allowlist + access audit
-src/adapters/           claude, codex, t3, opencode, gemini, grok
+src/adapters/           claude, codex, t3, opencode, gemini, grok, pi
 src/prompts.mjs         prompt dedupe and the multilingual word audit (counts only)
 src/compass.mjs         compass axes, value pills, survival odds
 src/eras.mjs            monthly model mix and era chapters

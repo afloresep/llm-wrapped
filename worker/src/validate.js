@@ -20,7 +20,7 @@ export const quadrantOf = (x, y) => `${y >= 0 ? 'top' : 'bottom'}-${x < 0 ? 'lef
 export const archetypeFor = (compass, x, y) => ARCHETYPE_QUADRANTS[compass][quadrantOf(x, y)];
 
 export const COMPASS_FIELDS = Object.freeze(['command', 'scale', 'loyalty']);
-export const ALLOWED_PROVIDERS = Object.freeze(['Claude', 'Codex', 'Antigravity', 'OpenCode', 'Gemini', 'Grok', 'ChatGPT', 'Other']);
+export const ALLOWED_PROVIDERS = Object.freeze(['Claude', 'Codex', 'Antigravity', 'OpenCode', 'Gemini', 'Grok', 'Pi', 'ChatGPT', 'Other']);
 export const ALLOWED_SOURCES = Object.freeze(['cli', 'export', 'memory']);
 /** GET /api/matrix filters: every stored source, `all`, and `chat` (= export + memory). */
 export const MATRIX_SOURCE_FILTERS = Object.freeze(['all', 'cli', 'export', 'memory', 'chat']);

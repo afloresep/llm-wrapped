@@ -65,6 +65,7 @@ export function createGuard({ home = homedir() } = {}) {
     '.codex',
     '.gemini',
     '.grok',
+    '.pi',
     '.cursor',
     '.t3',
     join('.local', 'share', 'opencode'),

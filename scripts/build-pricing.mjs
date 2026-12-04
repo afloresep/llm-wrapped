@@ -14,8 +14,8 @@ if (!src) {
 }
 const raw = JSON.parse(readFileSync(src, 'utf8'));
 const doc = raw.document ?? raw;
-const KEEP = new Set(['anthropic', 'openai', 'gemini', 'xai', 'deepseek', 'mistral', 'moonshot']);
-const PREFIXED = new Set(['gemini', 'xai', 'deepseek', 'mistral', 'moonshot']);
+const KEEP = new Set(['anthropic', 'openai', 'gemini', 'xai', 'deepseek', 'mistral', 'moonshot', 'zai', 'zhipu']);
+const PREFIXED = new Set(['gemini', 'xai', 'deepseek', 'mistral', 'moonshot', 'zai', 'zhipu']);
 const perM = (x) => (typeof x === 'number' ? Number((x * 1e6).toPrecision(6)) : null);
 
 const out = {};

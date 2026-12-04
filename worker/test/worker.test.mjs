@@ -614,7 +614,7 @@ describe('validation', () => {
       assert.deepEqual({ ...ARCHETYPE_QUADRANTS[wire] }, byQuadrant, `${wire} quadrants`);
     }
     assert.deepEqual([...ALLOWED_SOURCES], ['cli', 'export', 'memory']);
-    assert.deepEqual([...ALLOWED_PROVIDERS], ['Claude', 'Codex', 'Antigravity', 'OpenCode', 'Gemini', 'Grok', 'ChatGPT', 'Other']);
+    assert.deepEqual([...ALLOWED_PROVIDERS], ['Claude', 'Codex', 'Antigravity', 'OpenCode', 'Gemini', 'Grok', 'Pi', 'ChatGPT', 'Other']);
   });
 
   test('rejects XSS and malformed handles', async () => {
