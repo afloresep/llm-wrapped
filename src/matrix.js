@@ -45,11 +45,6 @@ const AXIS_WORDS = {
   stack: { left: 'Research / Infra', right: 'SaaS / Product', top: 'Day-1 Chaser', bottom: 'Loyalist' },
 };
 export const SOURCE_TAG = { cli: 'CLI', export: 'Export', memory: 'Memory' };
-export const SOURCE_FILTERS = [
-  { key: 'all', label: 'All' },
-  { key: 'cli', label: 'CLI logs' },
-  { key: 'chat', label: 'Chat exports' },
-];
 
 // ───────────────────────────── small helpers ─────────────────────────────
 /** Text and attribute escaping for HTML and SVG (XML) alike. */
@@ -469,7 +464,7 @@ export function initialsOf(handle) {
 const AVATAR_ORIGIN = 'https://unavatar.io/x/';
 /**
  * The X avatar for a handle the Matrix accepts, or null when unconfigured or invalid.
- * Loaded only on the Leaderboard tab with referrerpolicy="no-referrer".
+ * Loaded only on the Leaderboard and Matrix tabs, lazily, with referrerpolicy="no-referrer".
  */
 export function avatarUrl(handle, apiBase = MATRIX_API) {
   const h = matrixHandle(handle);
@@ -515,8 +510,6 @@ function tableRow(key, p, rank) {
     handle: matrixHandle(p.handle) ?? null,
     who: p.handle ?? 'Anonymous',
     initials: p.handle ? initialsOf(p.handle) : '?',
-    source: p.source,
-    sourceTag: p.source === 'cli' ? 'CLI' : 'Chat',
     archetype: c.archetype || 'Unnamed',
     provider: p.top_provider,
     primary: stats.primary(p),
@@ -554,17 +547,67 @@ export function leaderboardRows({ points = [], boardPoints = null, board = 'toke
   return { board: key, ranked: ranked.length, total: matching.length, rows: matching.slice(0, n).map(([p, rank]) => tableRow(key, p, rank)) };
 }
 
-/** One line per dot for the hover / tap readout. Plain strings: the page puts them in textContent. */
+const quadrantIndex = (c) => ((c?.y ?? 0) >= 0 ? 0 : 2) + ((c?.x ?? 0) < 0 ? 0 : 1);
+
+/**
+ * The inspector card for one dot. Plain strings: the page puts them in textContent, and `handle` is
+ * set only when the Matrix accepts it (so it is safe to link and to ask for an avatar).
+ */
 export function describePoint(p, compassKey = 'command') {
   const { api } = compassKeys(compassKey);
-  const r = rates(p);
   return {
     who: p.handle ?? 'Anonymous',
+    handle: matrixHandle(p.handle) ?? null,
+    initials: p.handle ? initialsOf(p.handle) : '?',
+    quadrant: quadrantIndex(p[api]),
     archetype: p[api]?.archetype || 'Unnamed',
-    source: SOURCE_TAG[p.source] ?? 'CLI',
-    swear: `${r.swear_per_100} swears per 100 prompts`,
-    spend: p.spend_usd > 0 ? `${money(p.spend_usd)} at list price` : p.source === 'cli' ? 'No token bill recorded' : 'No token bill (chat data)',
+    tokens: finite(p.tokens_m) > 0 ? tokensShort(p.tokens_m) : '0',
+    spend: dollars(p.spend_usd),
+    swears: int(p.swears),
+    subagents: int(p.subagents),
   };
+}
+
+// ───────────────────────────── find a handle on the map ─────────────────────────────
+/** Rows shown in the Matrix directory before a search narrows it. */
+export const FIND_LIMIT = 60;
+const byTokens = (a, b) => (b.tokens_m - a.tokens_m) || (b.spend_usd - a.spend_usd) || (b.prompts - a.prompts) || a.id.localeCompare(b.id);
+
+/**
+ * The Matrix directory: every plotted dot plus the server's top rows (which may be past the scatter
+ * cap), ranked by tokens, then filtered by handle without changing anyone's rank. `exact` is the dot
+ * whose handle is exactly the query (ignoring '@' and case), so typing a full handle finds it.
+ * @returns {{ranked: number, total: number, exact: object|null, rows: object[]}}
+ */
+export function findRows({ points = [], boardPoints = null, query = '', compassKey = 'command', limit = FIND_LIMIT } = {}) {
+  const { api } = compassKeys(compassKey);
+  const extra = boardPoints && typeof boardPoints === 'object' ? BOARDS.flatMap(({ key }) => (Object.hasOwn(boardPoints, key) && Array.isArray(boardPoints[key]) ? boardPoints[key] : [])) : [];
+  const seen = new Set();
+  const all = [];
+  for (const p of [...(points ?? []), ...extra]) {
+    if (!p?.id || seen.has(p.id)) continue;
+    seen.add(p.id);
+    all.push(p);
+  }
+  all.sort(byTokens);
+  const q = normQuery(query);
+  const exact = q ? all.find((p) => p.handle && p.handle.slice(1).toLowerCase() === q) ?? null : null;
+  const matching = [];
+  all.forEach((p, i) => { if (matchesQuery(p, q)) matching.push([p, i + 1]); });
+  const n = Math.max(0, Math.floor(finite(limit)));
+  const rows = matching.slice(0, n).map(([p, rank]) => ({
+    rank,
+    id: p.id,
+    handle: matrixHandle(p.handle) ?? null,
+    who: p.handle ?? 'Anonymous',
+    initials: p.handle ? initialsOf(p.handle) : '?',
+    quadrant: quadrantIndex(p[api]),
+    archetype: p[api]?.archetype || 'Unnamed',
+    primary: p.tokens_m > 0 ? tokensShort(p.tokens_m) : `${int(p.prompts)} prompts`,
+    secondary: p.spend_usd > 0 ? dollars(p.spend_usd) : '',
+    point: p,
+  }));
+  return { ranked: all.length, total: matching.length, exact, rows };
 }
 
 // ───────────────────────────── the plot ─────────────────────────────
@@ -586,18 +629,20 @@ export function plotFrame(width = 560, height = 560) {
 }
 
 /**
- * Paper & Ink scatter of the community on one compass, with your dot on top.
- * @param {{points?: object[], mine?: object|null, compassKey?: string, theme?: 'light'|'dark', width?: number, height?: number, medians?: object|null, mineLabel?: string}} o
+ * Paper & Ink scatter of the community on one compass, with your dot and the selected dot on top,
+ * each in terracotta with a ring and a name label.
+ * @param {{points?: object[], mine?: object|null, selected?: object|null, compassKey?: string, theme?: 'light'|'dark', width?: number, height?: number, medians?: object|null, mineLabel?: string, selectedLabel?: string}} o
  * @returns {string} an <svg> element, every dynamic string escaped
  */
-export function renderMatrixSvg({ points = [], mine = null, compassKey = 'command', theme = 'light', width = 560, height = 560, medians = null, mineLabel = null } = {}) {
+export function renderMatrixSvg({ points = [], mine = null, selected = null, compassKey = 'command', theme = 'light', width = 560, height = 560, medians = null, mineLabel = null, selectedLabel = null } = {}) {
   const { app, api } = compassKeys(compassKey);
   const def = COMPASSES[app];
   const C = PALETTE[theme === 'dark' ? 'dark' : 'light'];
   const { S, x0, y0, px, py } = plotFrame(width, height);
   const half = S / 2, cx = r1(x0 + half), cy = r1(y0 + half);
   const fs = Math.max(8.5, Math.min(11, S / 44));
-  const others = points.filter((p) => p?.[api] && (!mine?.id || p.id !== mine.id));
+  const sel = selected?.[api] && selected.id && selected.id !== mine?.id ? selected : null;
+  const others = points.filter((p) => p?.[api] && (!mine?.id || p.id !== mine.id) && (!sel || p.id !== sel.id));
   // quadrant tints and a light grid every two compass units
   const quads = [[x0, y0], [cx, y0], [x0, cy], [cx, cy]].map(([qx, qy], i) => `<rect x="${qx}" y="${qy}" width="${r1(half)}" height="${r1(half)}" fill="${C.q[i]}" fill-opacity="${C.qo}"/>`).join('');
   let grid = '';
@@ -622,33 +667,30 @@ export function renderMatrixSvg({ points = [], mine = null, compassKey = 'comman
     corner('bottom-left', r1(x0 + inset), r1(y0 + S - inset), 'start'),
     corner('bottom-right', r1(x0 + S - inset), r1(y0 + S - inset), 'end'),
   ].join('');
-  // the community: solid ink for CLI logs, open rings for chat exports and memory estimates
+  // the community: one solid ink dot per person
   const r = others.length > 600 ? 2.4 : others.length > 150 ? 3 : 3.6;
-  const dots = others.map((p) => {
-    const at = `cx="${px(p[api].x)}" cy="${py(p[api].y)}" r="${r}" data-point-id="${xml(p.id)}" data-source="${xml(p.source)}"`;
-    return p.source === 'cli'
-      ? `<circle ${at} fill="${C.ink}" fill-opacity=".74"/>`
-      : `<circle ${at} fill="${C.paper}" stroke="${C.ink}" stroke-width="1.2" stroke-opacity=".8"/>`;
-  }).join('');
-  // you, on top of everyone
-  let you = '';
-  if (mine?.[api]) {
-    const mxp = px(mine[api].x), myp = py(mine[api].y);
-    const label = mineLabel ?? mine.handle ?? 'You';
+  const dots = others.map((p) => `<circle cx="${px(p[api].x)}" cy="${py(p[api].y)}" r="${r}" data-point-id="${xml(p.id)}" fill="${C.ink}" fill-opacity=".74"/>`).join('');
+  // you and the selected dot, on top of everyone: terracotta, a ring and a name label
+  const marker = (p, label, cls) => {
+    const mxp = px(p[api].x), myp = py(p[api].y);
     const lfs = r1(fs * 1.18);
     const room = label.length * lfs * 0.62 + 18;
     const right = mxp + room < x0 + S;
     const ly = r1(Math.min(Math.max(myp + lfs * 0.36, y0 + lfs), y0 + S - 4));
-    you = `<g class="mx-you"${mine.id ? ` data-point-id="${xml(mine.id)}"` : ''}>
+    return `<g class="${cls}"${p.id ? ` data-point-id="${xml(p.id)}"` : ''}>
 <circle cx="${mxp}" cy="${myp}" r="15" fill="${C.accent}" fill-opacity=".14"/>
 <circle cx="${mxp}" cy="${myp}" r="10" fill="none" stroke="${C.accent}" stroke-width="1.5"/>
 <circle cx="${mxp}" cy="${myp}" r="5.6" fill="${C.accent}" stroke="${C.paper}" stroke-width="2"/>
 <text x="${r1(right ? mxp + 16 : mxp - 16)}" y="${ly}" text-anchor="${right ? 'start' : 'end'}" font-size="${lfs}" font-weight="800" fill="${C.ink}" stroke="${C.paper}" stroke-width="4" stroke-linejoin="round" paint-order="stroke">${xml(label)}</text>
 </g>`;
-  }
+  };
+  const mineName = mineLabel ?? mine?.handle ?? 'You';
+  const selName = selectedLabel ?? sel?.handle ?? 'Anonymous';
+  const you = mine?.[api] ? marker(mine, mineName, 'mx-you') : '';
+  const picked = sel ? marker(sel, selName, 'mx-sel') : '';
   const axis = (t, x, y, rot) => `<text x="${x}" y="${y}"${rot ? ` transform="rotate(${rot} ${x} ${y})"` : ''} text-anchor="middle" font-size="${r1(fs * 0.92)}" font-weight="700" letter-spacing=".09em" fill="${C.ink}">${xml(t)}</text>`;
   const gap = r1(fs * 0.7);
-  const aria = `${def.title}: ${others.length} community ${others.length === 1 ? 'dot' : 'dots'}${mine?.[api] ? `, yours at ${mine[api].x}, ${mine[api].y}` : ''}`;
+  const aria = `${def.title}: ${others.length} community ${others.length === 1 ? 'dot' : 'dots'}${mine?.[api] ? `, yours at ${mine[api].x}, ${mine[api].y}` : ''}${sel ? `, ${selName} at ${sel[api].x}, ${sel[api].y}` : ''}`;
   return `<svg class="mx-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="${xml(aria)}" style="font-variant-numeric:tabular-nums">
 <rect x="0" y="0" width="${width}" height="${height}" fill="${C.paper}"/>
 ${quads}
@@ -659,6 +701,7 @@ ${med}
 ${corners}
 <g class="mx-dots">${dots}</g>
 ${you}
+${picked}
 ${axis(def.labels.top, cx, r1(y0 - gap))}
 ${axis(def.labels.bottom, cx, r1(y0 + S + gap + fs * 0.7))}
 ${axis(def.labels.left, r1(x0 - gap), cy, -90)}
@@ -712,8 +755,7 @@ export const MATRIX_CARD_CSS = `
 .mx-card .mx-stat b{display:block;margin-top:2px;font-size:34px;line-height:.92;font-weight:800;font-stretch:96%;letter-spacing:-.03em;font-variant-numeric:lining-nums tabular-nums}
 .mx-card .mx-key{display:flex;flex-direction:column;gap:6px;padding-top:12px;border-top:1px solid var(--hair);font-size:11px;font-weight:600}
 .mx-card .mx-key i{display:inline-block;width:9px;height:9px;margin-right:7px;border-radius:50%;vertical-align:-1px}
-.mx-card .mx-key .k-cli{background:var(--ink);opacity:.78}
-.mx-card .mx-key .k-chat{border:1.3px solid var(--ink);background:var(--paper)}
+.mx-card .mx-key .k-dot{background:var(--ink);opacity:.78}
 .mx-card .mx-key .k-you{background:var(--accent);box-shadow:0 0 0 2px var(--paper),0 0 0 3.4px var(--accent)}
 `;
 
@@ -721,12 +763,11 @@ export const MATRIX_CARD_CSS = `
  * A 540 x 540 artboard (1080 x 1080 at the exporter's 2x): the Matrix with your dot, the strongest
  * percentiles and how many real people are plotted.
  */
-export function renderMatrixCardHtml({ points = [], mine = null, compassKey = 'command', theme = 'light', total = null, sourceFilter = 'all', percentiles = null, medians = null, year = MATRIX_YEAR, mineLabel = null } = {}) {
+export function renderMatrixCardHtml({ points = [], mine = null, compassKey = 'command', theme = 'light', total = null, percentiles = null, medians = null, year = MATRIX_YEAR, mineLabel = null } = {}) {
   const { app } = compassKeys(compassKey);
   const def = COMPASSES[app];
   const t = theme === 'dark' ? 'dark' : 'light';
   const count = Number.isFinite(total) ? total : points.length;
-  const filter = SOURCE_FILTERS.find((f) => f.key === sourceFilter) ?? SOURCE_FILTERS[0];
   const plotted = `${int(count)} real ${count === 1 ? 'dev' : 'devs'} plotted`;
   const svg = renderMatrixSvg({ points, mine, compassKey: app, theme: t, width: 330, height: 330, medians, mineLabel });
   const stats = (percentiles?.enough ? percentiles.items : [])
@@ -736,8 +777,7 @@ export function renderMatrixCardHtml({ points = [], mine = null, compassKey = 'c
     .map((it) => `<p class="mx-stat"><span>${xml(it.label)}</span><b>${xml(it.pct)}%</b></p>`);
   if (!stats.length) stats.push(`<p class="mx-stat"><span>Real people on this map</span><b>${xml(int(count))}</b></p>`);
   const key = [
-    filter.key !== 'chat' ? '<span><i class="k-cli"></i>CLI logs</span>' : '',
-    filter.key !== 'cli' ? '<span><i class="k-chat"></i>Chat exports</span>' : '',
+    '<span><i class="k-dot"></i>Community</span>',
     mine ? `<span><i class="k-you"></i>${xml(mineLabel ?? mine.handle ?? 'You')}</span>` : '',
   ].join('');
   const who = mine?.handle ?? 'by @afloresep';
@@ -745,7 +785,7 @@ export function renderMatrixCardHtml({ points = [], mine = null, compassKey = 'c
   return `<article class="aw-card mx-card ${t}" aria-label="${xml(label)}">
 <style>${MATRIX_CARD_CSS}</style>
 <h2>${xml(year)} Community Matrix</h2>
-<p class="sub">${xml(def.title)} · ${xml(filter.label)} · ${xml(plotted)}</p>
+<p class="sub">${xml(def.title)} · ${xml(plotted)}</p>
 <div class="mx-body">
 <div class="mx-plot">${svg}</div>
 <div class="mx-side">${stats.join('')}<div class="mx-key">${key}</div></div>
