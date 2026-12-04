@@ -1821,20 +1821,7 @@ test('page: landing on #matrix makes zero requests; Load, filters, server boards
   const page = await bootPage('#matrix', { store, api });
   const { $, calls, settle, clickIn } = page;
   try {
-    // 1) straight onto #matrix: the shell renders locally, nothing is requested
-    await settle();
-    assert.equal(calls.length, 0, 'zero network on initial #matrix');
-    assert.equal($('matrix-load-row').hidden, false, 'a Load button is offered');
-    assert.equal($('matrix-status').hidden, true);
-    assert.match($('matrix-count').textContent, /Nothing is requested until you press Load/);
-    // a source filter before Load still requests nothing
-    await clickIn({ mxSource: 'cli' });
-    await clickIn({ mxSource: 'all' });
-    await settle();
-    assert.equal(calls.length, 0, 'filters do not arm the network');
-
-    // 2) Load: one GET, the server's boards (an old winner that is not among the plotted dots)
-    await $('matrix-load').click();
+    // 1) straight onto #matrix: loads immediately without an extra Load click
     await settle();
     assert.deepEqual(calls.map((c) => [c.method, c.url]), [['GET', 'https://matrix.example.test/api/matrix?year=2026&source=all']]);
     assert.equal($('matrix-load-row').hidden, true);
@@ -1897,8 +1884,7 @@ test('page: landing on #matrix makes zero requests; Load, filters, server boards
   const demo = await bootPage('#demo&view=matrix', { store: store2, api });
   try {
     await demo.settle();
-    assert.equal(demo.calls.length, 0, 'zero network on initial #demo&view=matrix');
-    assert.equal(demo.$('matrix-load-row').hidden, false);
+    assert.equal(demo.$('matrix-load-row').hidden, true);
     await demo.$('matrix-plot').click();
     assert.equal(demo.$('mxd-demo').hidden, false, 'the demo cannot be plotted');
     assert.equal(demo.$('mxd-remove-row').hidden, false, 'but your earlier dot can be removed');
@@ -1924,7 +1910,7 @@ test('page: a real deck restores the anonymous choice, masks the browser key and
   const { $, calls, settle } = page;
   try {
     await settle();
-    assert.equal(calls.length, 0, 'zero network on initial #d=...&view=matrix');
+    assert.equal(calls.length, 1, 'initial #d=...&view=matrix loads immediately');
     await $('matrix-plot').click();
     assert.equal($('mxd-real').hidden, false);
     assert.equal($('mxd-anon').checked, true, 'an anonymous dot reopens anonymous');
@@ -1989,8 +1975,8 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   assert.match(main, /async function loadMatrix\([^)]*\) \{\n {2}if \(!isMatrixConfigured\(MATRIX_API\)\)/, 'switched off: no request');
   const callers = main.split('\n').filter((l) => /\bloadMatrix\(/.test(l) && !/function loadMatrix/.test(l)).map((l) => l.trim());
   assert.deepEqual(callers, [
-    "if (state.mode === 'matrix' && !initial) loadMatrix();", // a &view=matrix link in a running tab, never at page load
-    'if (!initial) loadMatrix(); // the landing link sets #matrix: a click, so fetch. A pasted #matrix URL waits for Load.',
+    "if (state.mode === 'matrix') loadMatrix();", // opening &view=matrix or &view=leaderboard
+    'loadMatrix(); // explicit #leaderboard or #matrix route loads immediately; landing & cards stay 0-network',
     'loadMatrix();', // openMatrix(): the Matrix button, Plot me
     "if (state.mode === 'matrix') await loadMatrix({ force: true });", // after submitting
     "if (state.mode === 'matrix') await loadMatrix({ force: true });", // after removing
@@ -2032,7 +2018,7 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   assert.match(page, />Plot me on the Matrix</);
   assert.match(page, /Stay anonymous \(plot my dot without a handle\)/);
   assert.match(page, /<summary id="mxd-size">Inspect the exact bytes sent<\/summary>/);
-  assert.match(page, /<button class="btn primary" type="button" id="matrix-load">Load 2026 Leaderboard \/ Matrix<\/button>/);
+  assert.match(page, /<button class="btn primary" type="button" id="matrix-load">Retry<\/button>/);
   assert.match(page, /<p class="fine">Self-reported summary stats · Opt-in\./);
   assert.match(page, /id="mxd-anon-note" hidden>[^<]*Previously published data may already have been copied\.<\/p>/);
   assert.match(page, /id="mxd-ephemeral" hidden>[^<]*close this tab[^<]*remove/);
@@ -2199,19 +2185,19 @@ test('page: Leaderboard and Matrix tabs switch in place; landing, #leaderboard a
     leaderboards: { tokens: [dot('king', { handle: '<img src=x onerror=alert(1)>', tokens_m: 9000 })], biggest_whales: [], sweariest: [], most_polite: [], night_owls: [], delegation: [] } };
   const api = async () => [200, body];
 
-  // 1) straight onto #leaderboard: a calm Load button and nothing else
+  // 1) straight onto #leaderboard: loads immediately without an extra click
   const page = await bootPage('#leaderboard', { api });
   const { $, calls, settle, clickIn } = page;
   try {
     await settle();
-    assert.equal(calls.length, 0, 'zero network on initial #leaderboard');
-    assert.equal($('matrix-load-row').hidden, false);
+    assert.deepEqual(calls.map((c) => [c.method, c.url]), [['GET', 'https://matrix.example.test/api/matrix?year=2026&source=all']]);
+    assert.equal($('matrix-load-row').hidden, true);
     assert.equal($('matrix-title').textContent, '2026 Leaderboard');
     assert.equal($('lb-pane').hidden, false);
     assert.equal($('mx-pane').hidden, true);
     assert.equal($('mx-tab-leaderboard').getAttribute('aria-current'), 'page');
     assert.equal($('mx-tab-matrix').getAttribute('aria-current'), null);
-    // tabs, sort tabs and search before Load: still nothing requested
+    // tabs, sort tabs and search trigger no extra requests
     await clickIn({ mxTab: 'matrix' });
     assert.equal($('matrix-title').textContent, '2026 Community Matrix');
     assert.equal($('lb-pane').hidden, true);
@@ -2226,12 +2212,7 @@ test('page: Leaderboard and Matrix tabs switch in place; landing, #leaderboard a
     await $('lb-search').fire('input');
     await clickIn({ board: 'tokens' });
     await settle();
-    assert.equal(calls.length, 0, 'tabs, boards and search never arm the network');
-
-    // 2) Load: one GET, then everything is in this tab
-    await $('matrix-load').click();
-    await settle();
-    assert.deepEqual(calls.map((c) => [c.method, c.url]), [['GET', 'https://matrix.example.test/api/matrix?year=2026&source=all']]);
+    assert.equal(calls.length, 1, 'tabs, boards and search trigger no extra requests');
     assert.equal($('matrix-count').textContent, '3 devs ranked · 2 from CLI · 1 from chats');
     const rows = $('board-rows').children;
     assert.deepEqual(rows.map((li) => li.dataset.lbId), ['king', 'p1', 'p2', 'p3'], 'server top row first, then the dots by tokens');
@@ -2316,15 +2297,15 @@ test('page: Leaderboard and Matrix tabs switch in place; landing, #leaderboard a
   const deck = await bootPage(`#d=${enc}&view=leaderboard`, { api });
   try {
     await deck.settle();
-    assert.equal(deck.calls.length, 0, 'zero network on initial #d=...&view=leaderboard');
+    assert.equal(deck.calls.length, 1, '#d=...&view=leaderboard loads immediately');
     assert.equal(deck.$('lb-pane').hidden, false);
-    assert.equal(deck.$('matrix-load-row').hidden, false);
+    assert.equal(deck.$('matrix-load-row').hidden, true);
     assert.equal(deck.$('matrix-back').title, 'Back to the cards');
     await deck.$('matrix-back').click();
     await deck.settle();
     assert.equal(deck.$('matrix').hidden, true);
     assert.equal(deck.$('deck').hidden, false);
-    assert.equal(deck.calls.length, 0);
+    assert.equal(deck.calls.length, 1);
   } finally {
     deck.restore();
   }
