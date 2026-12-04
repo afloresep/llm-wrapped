@@ -363,9 +363,8 @@ function loadShare(share, { demo = false, params = new URLSearchParams(), initia
   shownIndex = -1;
   notice(null);
   render();
-  // a &view=matrix (or &view=leaderboard) link opened in a running tab asks for the data; on first
-  // load the shell stays local until "Load 2026 Leaderboard / Matrix" is pressed (zero requests on page load)
-  if (state.mode === 'matrix' && !initial) loadMatrix();
+  // opening &view=matrix or &view=leaderboard loads the community data immediately; ordinary cards stay 0-network
+  if (state.mode === 'matrix') loadMatrix();
 }
 
 /** `initial` is true only for the first route() at page load (hashchange passes an Event). */
@@ -386,7 +385,7 @@ async function route({ initial = false } = {}) {
     if (COMPASS_KEYS.includes(mp.get('compass'))) state.compass = mp.get('compass');
     notice(null);
     render();
-    if (!initial) loadMatrix(); // the landing link sets #matrix: a click, so fetch. A pasted #matrix URL waits for Load.
+    loadMatrix(); // explicit #leaderboard or #matrix route loads immediately; landing & cards stay 0-network
     return;
   }
   if (raw === 'demo' || raw.startsWith('demo&') || new URLSearchParams(location.search).has('demo')) {
@@ -760,16 +759,16 @@ function renderMatrix() {
     else $(`mx-tab-${key}`).removeAttribute('aria-current');
   }
   $('matrix-back').title = !state.view ? 'Back to the start' : state.matrixFrom === 'studio' ? 'Back to the Studio' : 'Back to the cards';
-  $('matrix-load-row').hidden = !(idle && configured);
+  $('matrix-load-row').hidden = true;
   // header count
   const total = mx.data ? mx.data.total : 0;
   const c = mx.data?.counts_by_source;
   $('matrix-count').textContent = mx.loading && !mx.data
-    ? `Opening the ${lb ? 'Leaderboard' : 'Matrix'}…`
+    ? `Loading the ${lb ? 'Leaderboard' : 'Matrix'}…`
     : mx.data
       ? `${int(total)} ${lb ? `${total === 1 ? 'dev' : 'devs'} ranked` : `real ${total === 1 ? 'dev' : 'devs'} plotted`}${mx.source === 'all' && c ? ` · ${int(c.cli)} from CLI · ${int(c.export + c.memory)} from chats` : ''}`
       : mx.error?.code === 'unconfigured' || !configured ? 'Opening soon'
-        : idle ? 'Not loaded yet. Nothing is requested until you press Load.' : 'Not reachable right now';
+        : idle ? `Loading the ${lb ? 'Leaderboard' : 'Matrix'}…` : 'Not reachable right now';
   const status = $('matrix-status');
   status.textContent = mx.error?.message ?? '';
   status.classList.toggle('bad', !!mx.error && mx.error.code !== 'unconfigured');
