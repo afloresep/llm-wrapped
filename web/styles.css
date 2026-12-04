@@ -136,12 +136,16 @@ a.icon-btn:hover{color:var(--ink)}
 .peek-card:hover{transform:translateY(-8px)}
 
 @media (min-width:1080px){
-  .landing{grid-template-columns:minmax(0,1.02fr) minmax(0,.98fr);grid-template-rows:auto 1fr auto;column-gap:clamp(32px,5vw,88px)}
+  /* The text column is only as wide as the pitch (620px max), so the cards start right after it and
+     run off the right edge of the screen instead of floating in the middle of a half-empty page. */
+  .landing{grid-template-columns:min(620px,54%) minmax(0,1fr);grid-template-rows:auto 1fr auto;column-gap:clamp(32px,4vw,72px)}
   .masthead,.colophon{grid-column:1/-1}
   .pitch{align-self:center;padding-top:8px}
   /* Fade both edges: the left one only shows once the row is scrolled, since the padding keeps
-     the first card clear of it at rest. Snap to the left edge so a card never stops half cut. */
-  .peek{align-self:center;margin:0 calc(-1 * clamp(18px,4.5vw,64px)) 0 -28px;padding:20px clamp(18px,4.5vw,64px) 48px 28px;scroll-padding-left:28px;mask-image:linear-gradient(90deg,transparent,#000 24px,#000 55%,transparent 90%)}
+     the first card clear of it at rest. The right fade has a fixed width, so on a wide screen the
+     row ends before it and no card is faded for nothing. Snap to the left edge so a card never
+     stops half cut. */
+  .peek{align-self:center;margin:0 calc(-1 * clamp(18px,4.5vw,64px)) 0 -28px;padding:20px clamp(18px,4.5vw,64px) 48px 28px;scroll-padding-left:28px;mask-image:linear-gradient(90deg,transparent,#000 24px,#000 calc(100% - 240px),transparent calc(100% - 24px))}
   .peek-card{scroll-snap-align:start}
 }
 
