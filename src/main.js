@@ -12,8 +12,9 @@ import { MATRIX_API } from './matrix-config.js';
 import {
   MATRIX_YEAR, SOURCE_FILTERS, BOARDS, SERVER_POINT_CAP, compassKeys, getClientId, getSubmittedId, hasSubmitted, setSubmitted,
   canPersistClientId, getAnonPreference, setAnonPreference, inspectorJson,
-  buildSubmission, matrixHandle, computePercentiles, computeLeaderboards, describePoint, filterPoints, renderMatrixSvg,
+  buildSubmission, matrixHandle, computePercentiles, describePoint, filterPoints, renderMatrixSvg,
   renderMatrixCardHtml, nearestPoint, isMatrixConfigured, fetchMatrix, submitMatrix, deleteMatrix,
+  LEADERBOARD_PAGE, leaderboardRows, renderMiniCompassSvg, avatarUrl, xProfileUrl, gauge,
 } from './matrix.js';
 
 const $ = (id) => document.getElementById(id);
@@ -328,12 +329,12 @@ function syncHash() {
   if (!state.view) {
     if (state.mode !== 'matrix') return;
     ++hashWrite;
-    ownHash = `#matrix${state.compass !== 'command' ? `&compass=${state.compass}` : ''}`;
+    ownHash = `#${mx.tab === 'leaderboard' ? 'leaderboard' : 'matrix'}${state.compass !== 'command' ? `&compass=${state.compass}` : ''}`;
     history.replaceState(null, '', ownHash);
     return;
   }
   const mine = ++hashWrite;
-  const tail = `${state.index ? `&card=${state.index + 1}` : ''}${state.compass !== 'command' ? `&compass=${state.compass}` : ''}${state.mode === 'studio' ? '&view=studio' : state.mode === 'matrix' ? '&view=matrix' : ''}`;
+  const tail = `${state.index ? `&card=${state.index + 1}` : ''}${state.compass !== 'command' ? `&compass=${state.compass}` : ''}${state.mode === 'studio' ? '&view=studio' : state.mode !== 'matrix' ? '' : mx.tab === 'leaderboard' ? '&view=leaderboard' : '&view=matrix'}`;
   const write = (head) => {
     if (mine !== hashWrite) return;
     ownHash = `#${head}${tail}`;
@@ -352,8 +353,9 @@ function loadShare(share, { demo = false, params = new URLSearchParams(), initia
   const card = Number(params.get('card'));
   state.index = Number.isInteger(card) && card >= 1 && card <= CARDS.length ? card - 1 : 0;
   state.compass = COMPASS_KEYS.includes(params.get('compass')) ? params.get('compass') : 'command';
-  state.mode = ['studio', 'matrix'].includes(params.get('view')) ? params.get('view') : 'story';
+  state.mode = ['studio', 'matrix'].includes(params.get('view')) ? params.get('view') : params.get('view') === 'leaderboard' ? 'matrix' : 'story';
   state.matrixFrom = state.mode === 'matrix' ? 'story' : null;
+  if (state.mode === 'matrix') mx.tab = params.get('view') === 'leaderboard' ? 'leaderboard' : 'matrix';
   // a link to one card, the studio and ?quiz=0 (or &quiz=0) go straight to the cards
   state.quiz = {};
   state.quizOff = params.has('card') || state.mode !== 'story' || params.get('quiz') === '0' || new URLSearchParams(location.search).get('quiz') === '0';
@@ -361,8 +363,8 @@ function loadShare(share, { demo = false, params = new URLSearchParams(), initia
   shownIndex = -1;
   notice(null);
   render();
-  // a &view=matrix link opened in a running tab asks for the Matrix; on first load the shell stays
-  // local until "Load 2026 Community Matrix" is pressed (zero requests on page load)
+  // a &view=matrix (or &view=leaderboard) link opened in a running tab asks for the data; on first
+  // load the shell stays local until "Load 2026 Leaderboard / Matrix" is pressed (zero requests on page load)
   if (state.mode === 'matrix' && !initial) loadMatrix();
 }
 
@@ -372,13 +374,15 @@ async function route({ initial = false } = {}) {
   const raw = location.hash.replace(/^#/, '');
   const params = new URLSearchParams(raw.startsWith('demo') ? raw.replace(/^demo&?/, '') : raw);
   if (params.get('theme') === 'dark' || params.get('theme') === 'light') setTheme(params.get('theme'));
-  if (raw === 'matrix' || raw.startsWith('matrix&')) {
-    // the Matrix on its own, straight from the landing page: no cards needed
-    const mp = new URLSearchParams(raw.replace(/^matrix&?/, ''));
+  const board = raw === 'leaderboard' || raw.startsWith('leaderboard&');
+  if (board || raw === 'matrix' || raw.startsWith('matrix&')) {
+    // the Leaderboard or the Matrix on its own, straight from the landing page: no cards needed
+    const mp = new URLSearchParams(raw.replace(/^(?:matrix|leaderboard)&?/, ''));
     state.share = state.view = null;
     state.demo = false;
     state.matrixFrom = null;
     state.mode = 'matrix';
+    mx.tab = board ? 'leaderboard' : 'matrix';
     if (COMPASS_KEYS.includes(mp.get('compass'))) state.compass = mp.get('compass');
     notice(null);
     render();
@@ -628,7 +632,9 @@ async function downloadAll(button) {
 const MX_SIZE = 560; // the plot's SVG units; CSS scales it to the column
 // data: the response for `source`; cache: one response per source filter for this visit;
 // armed: the person has asked for the Matrix at least once (before that, nothing is requested)
-const mx = { data: null, cache: {}, armed: false, loading: false, error: null, source: 'all', board: 'sweariest', selected: null };
+// tab: 'leaderboard' | 'matrix'; board, query and limit drive the Leaderboard table; pinned: a row
+// opened on the Matrix that may not be among the plotted dots
+const mx = { data: null, cache: {}, armed: false, loading: false, error: null, source: 'all', tab: 'leaderboard', board: 'tokens', query: '', limit: LEADERBOARD_PAGE, selected: null, pinned: null };
 let mxRequest = 0;
 let matrixBusy = false; // one submit or delete at a time, shared by both buttons
 
@@ -646,13 +652,17 @@ function syncPlotButtons() {
   // the dock is narrow on a phone: a short label there, the full one as the accessible name
   $('plot-me').replaceChildren(el('span', 'long', label), el('span', 'short', done ? 'My dot' : 'Plot me'));
   $('plot-me').setAttribute('aria-label', label);
-  $('matrix-plot').textContent = done ? 'Update / Remove my dot' : 'Plot my dot';
+  $('matrix-plot').textContent = done ? 'Update / Remove my dot' : '+ Plot my stats';
 }
 
-/** Open the Matrix view (and with `dialog`, the submission dialog). This is the first network request. */
-function openMatrix({ dialog = false } = {}) {
+/**
+ * Open the community view on the Leaderboard or the Matrix tab (and with `dialog`, the submission
+ * dialog). This is the first network request.
+ */
+function openMatrix({ dialog = false, tab = 'leaderboard' } = {}) {
   if (state.mode !== 'matrix') state.matrixFrom = state.view ? state.mode : null;
   state.mode = 'matrix';
+  mx.tab = tab === 'matrix' ? 'matrix' : 'leaderboard';
   closeRoastPanel();
   render();
   syncHash();
@@ -738,16 +748,26 @@ function renderMatrix() {
   const compass = state.compass;
   const configured = isMatrixConfigured(MATRIX_API);
   const idle = !mx.data && !mx.loading && !mx.error; // nothing requested yet
-  document.title = 'LLM Wrapped 2026 · Community Matrix';
-  $('matrix-back').textContent = !state.view ? 'Back to the start' : state.matrixFrom === 'studio' ? 'Back to the Studio' : 'Back to the cards';
+  const lb = mx.tab === 'leaderboard';
+  const title = `${MATRIX_YEAR} ${lb ? 'Leaderboard' : 'Community Matrix'}`;
+  document.title = `LLM Wrapped · ${title}`;
+  $('matrix-title').textContent = title;
+  $('matrix').dataset.tab = mx.tab;
+  $('lb-pane').hidden = !lb;
+  $('mx-pane').hidden = lb;
+  for (const key of ['leaderboard', 'matrix']) {
+    if (key === mx.tab) $(`mx-tab-${key}`).setAttribute('aria-current', 'page');
+    else $(`mx-tab-${key}`).removeAttribute('aria-current');
+  }
+  $('matrix-back').title = !state.view ? 'Back to the start' : state.matrixFrom === 'studio' ? 'Back to the Studio' : 'Back to the cards';
   $('matrix-load-row').hidden = !(idle && configured);
   // header count
   const total = mx.data ? mx.data.total : 0;
   const c = mx.data?.counts_by_source;
   $('matrix-count').textContent = mx.loading && !mx.data
-    ? 'Opening the Matrix…'
+    ? `Opening the ${lb ? 'Leaderboard' : 'Matrix'}…`
     : mx.data
-      ? `${int(total)} real ${total === 1 ? 'dev' : 'devs'} plotted${mx.source === 'all' && c ? ` · ${int(c.cli)} from CLI logs · ${int(c.export + c.memory)} from chats` : ''}`
+      ? `${int(total)} ${lb ? `${total === 1 ? 'dev' : 'devs'} ranked` : `real ${total === 1 ? 'dev' : 'devs'} plotted`}${mx.source === 'all' && c ? ` · ${int(c.cli)} from CLI · ${int(c.export + c.memory)} from chats` : ''}`
       : mx.error?.code === 'unconfigured' || !configured ? 'Opening soon'
         : idle ? 'Not loaded yet. Nothing is requested until you press Load.' : 'Not reachable right now';
   const status = $('matrix-status');
@@ -757,13 +777,14 @@ function renderMatrix() {
   $('matrix-png').disabled = !mx.data;
   // controls
   matrixSeg($('matrix-source'), SOURCE_FILTERS, mx.source, 'mxSource');
+  matrixSeg($('lb-source'), SOURCE_FILTERS, mx.source, 'mxSource');
   matrixSeg($('matrix-compass'), COMPASS_KEYS.map((key) => ({ key, label: COMPASSES[key].title.split(' ')[0] })), compass, 'mxCompass');
   // the plot
   const box = $('matrix-plot-box');
   box.setAttribute('aria-busy', String(mx.loading));
   box.innerHTML = renderMatrixSvg({ points, mine, compassKey: compass, theme: state.theme, width: MX_SIZE, height: MX_SIZE, medians: mx.data?.medians ?? null, mineLabel: label });
-  const still = mx.selected && points.find((p) => p.id === mx.selected);
-  showPoint(still ?? null);
+  const still = mx.selected ? points.find((p) => p.id === mx.selected) ?? (mx.pinned?.id === mx.selected ? mx.pinned : null) : null;
+  showPoint(still);
   // where you land
   const where = $('matrix-where');
   where.hidden = !mine;
@@ -780,32 +801,8 @@ function renderMatrix() {
         ...(mx.data?.sampled ? [el('li', 'fine', `Based on the latest ${int(SERVER_POINT_CAP)} plotted devs`)] : [])]
       : [el('li', 'fine', mx.data ? 'Your percentiles appear once three or more devs are plotted here.' : 'Your percentiles appear when the Matrix loads.')]));
   }
-  // leaderboards: the API's own, ranked over everyone (not only the plotted dots)
-  const boards = mx.data?.leaderboards ?? computeLeaderboards(points);
-  const tabs = $('board-tabs');
-  tabs.replaceChildren(...BOARDS.map(({ key, label: text }) => {
-    const b = el('button', null, text);
-    b.type = 'button';
-    b.setAttribute('role', 'tab');
-    b.dataset.board = key;
-    b.setAttribute('aria-selected', String(key === mx.board));
-    b.setAttribute('aria-pressed', String(key === mx.board));
-    return b;
-  }));
-  const rows = boards[mx.board] ?? [];
-  const minePlotted = getSubmittedId();
-  $('board-rows').replaceChildren(...rows.map((r) => {
-    const li = el('li', r.id === minePlotted ? 'mine' : null);
-    const who = el('span', 'who');
-    who.append(el('span', null, r.who), el('span', 'mx-tag', r.source));
-    const stat = el('span', 'stat');
-    stat.append(el('b', null, r.metric));
-    if (r.secondary) stat.append(el('small', null, r.secondary));
-    li.append(el('span', 'rank', String(r.rank)), who, stat);
-    if (r.id === minePlotted) li.setAttribute('aria-label', `You, rank ${r.rank}`);
-    return li;
-  }));
-  $('board-empty').hidden = rows.length > 0 || !mx.data;
+  // the Leaderboard table: render only when its tab is active so Matrix-only visits never fetch avatars
+  if (lb) renderLeaderboard();
 }
 
 /** Fill the readout for one dot, or show the hint. Every value goes in as text. */
@@ -859,6 +856,131 @@ async function downloadMatrix(button) {
     else saveBlob(blob, name);
     savedToast('1080 × 1080 PNG');
   });
+}
+
+// ── the Leaderboard table ──
+// Rows are built with createElement and textContent only. The one innerHTML is the mini compass,
+// whose markup carries nothing but clamped numbers. Handles are linked, and avatars requested from
+// our own Worker, only after matrixHandle() accepts them.
+let lbPoints = new Map(); // row id -> point, for opening a row on the Matrix
+const avatarMiss = new Set(); // avatar URLs that failed this visit: re-renders show the monogram without asking again
+
+function lbGauge(cls, g, title) {
+  const track = el('span', `lb-gauge ${cls}`);
+  track.title = title;
+  track.setAttribute('role', 'img');
+  track.setAttribute('aria-label', title);
+  const fill = el('i', 'lb-fill');
+  fill.style.left = `${g.from}%`;
+  fill.style.width = `${g.width}%`;
+  const dot = el('b', 'lb-dot');
+  dot.style.left = `${g.at}%`;
+  track.append(fill, dot);
+  return track;
+}
+
+function lbAvatar(r) {
+  const av = el('span', `lb-av q${r.quadrant}${r.handle || r.who !== 'Anonymous' ? '' : ' anon'}`);
+  av.append(el('span', 'lb-av-init', r.initials));
+  const src = avatarUrl(r.handle, MATRIX_API);
+  if (src && !avatarMiss.has(src)) {
+    const img = el('img', 'lb-av-img');
+    img.alt = '';
+    img.width = 36;
+    img.height = 36;
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    img.setAttribute('referrerpolicy', 'no-referrer');
+    img.addEventListener('error', () => { img.hidden = true; avatarMiss.add(src); }); // the monogram underneath shows instead
+    img.src = src;
+    av.append(img);
+  }
+  return av;
+}
+
+function lbRow(r, mineId) {
+  const mine = r.id === mineId;
+  const li = el('li', `lb-row${mine ? ' mine' : ''}`);
+  li.dataset.lbId = r.id;
+  const rank = el('span', `lb-rank${r.rank <= 3 ? ` m${r.rank}` : ''}`, String(r.rank));
+  rank.setAttribute('aria-label', `Rank ${r.rank}`);
+  // builder: avatar, handle, archetype and provider
+  const who = el('div', 'lb-who');
+  const name = el('div', 'lb-name');
+  const line = el('div', 'lb-line');
+  const href = xProfileUrl(r.handle);
+  if (href) {
+    const a = el('a', 'lb-handle', r.handle);
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    line.append(a);
+  } else line.append(el('span', 'lb-handle', r.who));
+  if (mine) line.append(el('span', 'lb-you', 'You'));
+  const sub = el('div', 'lb-sub');
+  sub.append(el('span', 'lb-arch', `${r.archetype} · ${r.provider}`), el('span', 'lb-src', r.sourceTag));
+  name.append(line, sub);
+  who.append(lbAvatar(r), name);
+  // the active metric
+  const stat = el('div', 'lb-stat');
+  stat.append(el('b', null, r.primary), el('small', null, r.secondary));
+  // compass: two gauges and the glyph that opens this dot on the Matrix
+  const boss = lbGauge('boss', gauge(r.boss), r.bossTitle);
+  const micro = lbGauge('micro', gauge(r.micro), r.microTitle);
+  const open = el('button', 'lb-compass');
+  open.type = 'button';
+  open.dataset.lbId = r.id;
+  open.title = `${r.archetype}: ${r.micro}, ${r.boss}`;
+  open.setAttribute('aria-label', `Show ${r.who} on the Matrix`);
+  open.innerHTML = renderMiniCompassSvg(r.point, state.theme);
+  li.append(rank, who, stat, boss, micro, open);
+  if (mine) li.setAttribute('aria-label', `You, rank ${r.rank}`);
+  return li;
+}
+
+function renderLeaderboard() {
+  const res = leaderboardRows({ points: mx.data?.points ?? [], boardPoints: mx.data?.boardPoints ?? null, board: mx.board, source: mx.source, query: mx.query, limit: mx.limit });
+  mx.board = res.board;
+  $('board-tabs').replaceChildren(...BOARDS.map(({ key, tab }) => {
+    const b = el('button', null, tab);
+    b.type = 'button';
+    b.setAttribute('role', 'tab');
+    b.dataset.board = key;
+    b.setAttribute('aria-selected', String(key === mx.board));
+    b.tabIndex = key === mx.board ? 0 : -1;
+    return b;
+  }));
+  $('lb-col-metric').textContent = BOARDS.find((b) => b.key === mx.board).column;
+  const mineId = getSubmittedId();
+  lbPoints = new Map(res.rows.map((r) => [r.id, r.point]));
+  $('board-rows').replaceChildren(...res.rows.map((r) => lbRow(r, mineId)));
+  const q = mx.query.trim();
+  $('board-empty').textContent = q && res.ranked ? `No handle on this board matches ${q}.` : mx.board === 'tokens' && mx.source === 'chat' ? 'Chat exports carry no token counts. Try Swears or Polite.' : 'Nobody on this board yet.';
+  $('board-empty').hidden = res.rows.length > 0 || !mx.data;
+  const more = res.total - res.rows.length;
+  $('lb-more').hidden = more <= 0;
+  $('lb-more').textContent = `Show ${int(Math.min(LEADERBOARD_PAGE, more))} more`;
+  $('lb-note').textContent = !mx.data || !res.ranked ? ''
+    : `${q ? `${int(res.total)} of ${int(res.ranked)}` : int(res.ranked)} on this board${mx.data.sampled ? ' · top rows ranked over everyone' : ''}`;
+}
+
+/** A row's compass (or the row itself) opens that dot on the Matrix tab. */
+function openRow(id) {
+  const p = lbPoints.get(id);
+  if (!p) return;
+  mx.tab = 'matrix';
+  mx.selected = p.id;
+  mx.pinned = p;
+  renderMatrix();
+  syncHash();
+  $('matrix-plot-box').scrollIntoView?.({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+}
+function setTab(tab) {
+  if (tab !== 'leaderboard' && tab !== 'matrix') return;
+  mx.tab = tab;
+  renderMatrix();
+  syncHash();
 }
 
 // ── the opt-in dialog ──
@@ -967,7 +1089,10 @@ async function removeDot() {
 function wireMatrix() {
   $('open-matrix').addEventListener('click', () => openMatrix());
   $('matrix-open').addEventListener('click', () => openMatrix());
-  for (const id of ['plot-me', 'studio-plot']) $(id).addEventListener('click', () => openMatrix({ dialog: !hasSubmitted() }));
+  $('nav-leaderboard').addEventListener('click', () => openMatrix({ tab: 'leaderboard' }));
+  $('nav-matrix').addEventListener('click', () => openMatrix({ tab: 'matrix' }));
+  $('nav-wrapped').addEventListener('click', (e) => { e.preventDefault(); window.scrollTo(0, 0); });
+  for (const id of ['plot-me', 'studio-plot']) $(id).addEventListener('click', () => openMatrix({ dialog: !hasSubmitted(), tab: 'matrix' }));
   $('matrix-plot').addEventListener('click', openMatrixDialog);
   $('matrix-back').addEventListener('click', closeMatrix);
   $('matrix-home').addEventListener('click', (e) => { e.preventDefault(); closeMatrixDialog(); goHome(); });
@@ -984,7 +1109,25 @@ function wireMatrix() {
     const cmp = e.target.closest('button[data-mx-compass]');
     if (cmp) { state.compass = cmp.dataset.mxCompass; renderMatrix(); syncHash(); }
     const tab = e.target.closest('button[data-board]');
-    if (tab) { mx.board = tab.dataset.board; renderMatrix(); $('board-tabs').querySelector(`[data-board="${mx.board}"]`)?.focus(); }
+    if (tab) { mx.board = tab.dataset.board; mx.limit = LEADERBOARD_PAGE; renderLeaderboard(); $('board-tabs').querySelector(`[data-board="${mx.board}"]`)?.focus(); }
+    const view = e.target.closest('button[data-mx-tab]');
+    if (view) setTab(view.dataset.mxTab);
+    const row = e.target.closest('[data-lb-id]');
+    if (row && !e.target.closest('a')) openRow(row.dataset.lbId);
+  });
+  // search and paging stay in this tab: no request
+  $('lb-search').addEventListener('input', () => { mx.query = $('lb-search').value; mx.limit = LEADERBOARD_PAGE; renderLeaderboard(); });
+  $('lb-more').addEventListener('click', () => { mx.limit += LEADERBOARD_PAGE; renderLeaderboard(); });
+  // arrow keys move between the sort tabs
+  $('board-tabs').addEventListener('keydown', (e) => {
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const i = BOARDS.findIndex((b) => b.key === mx.board);
+    mx.board = BOARDS[(i + step + BOARDS.length) % BOARDS.length].key;
+    mx.limit = LEADERBOARD_PAGE;
+    renderLeaderboard();
+    $('board-tabs').querySelector(`[data-board="${mx.board}"]`)?.focus();
   });
   const box = $('matrix-plot-box');
   box.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') pickPoint(e); });

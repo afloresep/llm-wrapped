@@ -284,8 +284,9 @@ function cleanPoint(p) {
 
 /**
  * Clamp and allowlist a GET /api/matrix response. Unknown fields are dropped; only the nine known
- * median keys and the five known leaderboards are read.
+ * median keys and the six known leaderboards are read.
  * `leaderboards` is null when the API sent none (the page then ranks the plotted dots itself).
+ * `boardPoints` holds the same server rows as cleaned points, for the Leaderboard table.
  */
 export function sanitizeMatrix(json) {
   const j = json && typeof json === 'object' && !Array.isArray(json) ? json : {};
@@ -293,6 +294,7 @@ export function sanitizeMatrix(json) {
   const c = j.counts_by_source && typeof j.counts_by_source === 'object' ? j.counts_by_source : {};
   const counts = { cli: clamp(c.cli, 0, 1e9), export: clamp(c.export, 0, 1e9), memory: clamp(c.memory, 0, 1e9) };
   const m = j.medians && typeof j.medians === 'object' ? j.medians : {};
+  const boards = cleanBoards(j.leaderboards);
   const medians = {};
   for (const key of MEDIAN_KEYS) {
     const v = Object.hasOwn(m, key) ? m[key] : undefined;
@@ -305,21 +307,24 @@ export function sanitizeMatrix(json) {
     counts_by_source: counts,
     points,
     sampled: j.sampled === true,
-    leaderboards: cleanBoards(j.leaderboards),
+    leaderboards: boards?.rows ?? null,
+    boardPoints: boards?.points ?? null,
     medians,
   };
 }
 export const sanitizeMatrixPayload = sanitizeMatrix;
 
-/** Server-computed leaderboards: the top rows per known board, in the server's order, as display rows. */
+/** Server-computed leaderboards: the top rows per known board, in the server's order, as display rows and as cleaned points. */
 function cleanBoards(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const out = {};
+  const rows = {};
+  const points = {};
   for (const { key } of BOARDS) {
     const list = Object.hasOwn(raw, key) && Array.isArray(raw[key]) ? raw[key].slice(0, LEADERBOARD_ROWS) : [];
-    out[key] = list.map(cleanPoint).filter(Boolean).map((p, i) => boardRow(key, p, i));
+    points[key] = list.map(cleanPoint).filter(Boolean);
+    rows[key] = points[key].map((p, i) => boardRow(key, p, i));
   }
-  return out;
+  return { rows, points };
 }
 
 /**
@@ -387,17 +392,23 @@ export function computePercentiles(mine, points, compassKey = 'command', { minN 
 }
 
 // ───────────────────────────── leaderboards ─────────────────────────────
+/**
+ * The boards, in Leaderboard tab order. `label` is the board's name, `tab` the short sort tab and
+ * `column` the metric column heading in the table.
+ */
 export const BOARDS = [
-  { key: 'sweariest', label: 'Sweariest' },
-  { key: 'most_polite', label: 'Most Polite' },
-  { key: 'biggest_whales', label: 'Compute Whales' },
-  { key: 'night_owls', label: '3 AM Owls' },
-  { key: 'delegation', label: 'Delegation' },
+  { key: 'tokens', label: 'Tokens', tab: 'Tokens', column: 'Tokens' },
+  { key: 'biggest_whales', label: 'Compute Whales', tab: 'Spend', column: 'Spend' },
+  { key: 'sweariest', label: 'Sweariest', tab: 'Swears', column: 'Swears' },
+  { key: 'most_polite', label: 'Most Polite', tab: 'Polite', column: 'Please' },
+  { key: 'delegation', label: 'Delegation', tab: 'Subagents', column: 'Subagents' },
+  { key: 'night_owls', label: '3 AM Owls', tab: '3 AM Owls', column: 'After 10 PM' },
 ];
 const ACTIVE = 20; // the Worker's minimum prompts for the rate boards
 const ratio = (r) => (r >= 10 ? Math.round(r) : r1(r));
 const BOARD_RULES = {
-  sweariest: { keep: (p) => p.prompts >= ACTIVE && p.swears > 0, by: ['swear_per_100', 'swears'], metric: (p) => `${p.swear_per_100} per 100 prompts`, second: (p) => `${int(p.swears)} swears` },
+  tokens: { keep: (p) => p.tokens_m > 0, by: ['tokens_m', 'spend_usd'], metric: (p) => `${tokensM(p.tokens_m)} tokens`, second: (p) => money(p.spend_usd) },
+  sweariest:{ keep: (p) => p.prompts >= ACTIVE && p.swears > 0, by: ['swear_per_100', 'swears'], metric: (p) => `${p.swear_per_100} per 100 prompts`, second: (p) => `${int(p.swears)} swears` },
   most_polite: { keep: (p) => p.prompts >= ACTIVE && p.please_count > 0, by: ['politeness_ratio', 'please_count'], metric: (p) => `${ratio(p.politeness_ratio)} : 1 polite`, second: (p) => `${int(p.please_count)} please, ${int(p.impatient_count)} impatient` },
   biggest_whales: { keep: (p) => p.spend_usd > 0, by: ['spend_usd', 'tokens_m'], metric: (p) => money(p.spend_usd), second: (p) => `${tokensM(p.tokens_m)} tokens` },
   night_owls: { keep: (p) => p.prompts >= ACTIVE && p.night_pct > 0, by: ['night_pct', 'prompts'], metric: (p) => `${r1(p.night_pct)}% after 10 PM`, second: (p) => `${int(p.prompts)} prompts` },
@@ -408,22 +419,139 @@ function boardRow(key, p, i) {
   const rule = BOARD_RULES[key];
   return { rank: i + 1, id: p.id, who: p.handle ?? 'Anonymous', source: SOURCE_TAG[p.source], metric: rule.metric(p), secondary: rule.second(p) };
 }
+/** Every point that qualifies for one board, best first, ties broken by the raw count, then by id. */
+function rankPoints(points, key) {
+  const rule = BOARD_RULES[key];
+  const order = (a, b) => {
+    for (const k of rule.by) if (b[k] !== a[k]) return (b[k] ?? 0) - (a[k] ?? 0);
+    return a.id.localeCompare(b.id);
+  };
+  return points.filter(rule.keep).sort(order);
+}
 /** Top `limit` rows per board, from the (filtered) points. The page prefers the API's own boards, computed over everyone. */
 export function computeLeaderboards(points, { limit = 10 } = {}) {
   const out = {};
-  for (const { key } of BOARDS) {
-    const rule = BOARD_RULES[key];
-    const order = (a, b) => {
-      for (const k of rule.by) if (b[k] !== a[k]) return (b[k] ?? 0) - (a[k] ?? 0);
-      return a.id.localeCompare(b.id);
-    };
-    out[key] = points
-      .filter(rule.keep)
-      .sort(order)
-      .slice(0, limit)
-      .map((p, i) => boardRow(key, p, i));
-  }
+  for (const { key } of BOARDS) out[key] = rankPoints(points, key).slice(0, limit).map((p, i) => boardRow(key, p, i));
   return out;
+}
+
+// ───────────────────────────── the Leaderboard table ─────────────────────────────
+/** Rows shown per page of the Leaderboard table. */
+export const LEADERBOARD_PAGE = 50;
+/** Millions of tokens, one decimal: "168.2B", "573M", "4.2M", "1.1T". */
+export function tokensShort(m) {
+  const v = finite(m);
+  if (v >= 1e6) return `${(v / 1e6).toFixed(1)}T`;
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}B`;
+  if (v >= 10) return `${Math.round(v)}M`;
+  return `${v.toFixed(1)}M`;
+}
+/** Whole dollars with separators: "$57,682". */
+export const dollars = (n) => `$${int(n)}`;
+/** The big number and the quiet line under it, per board. Plain strings: the page puts them in textContent. */
+const TABLE_STATS = {
+  tokens: { primary: (p) => tokensShort(p.tokens_m), secondary: (p) => (p.spend_usd > 0 ? dollars(p.spend_usd) : `${int(p.prompts)} prompts`) },
+  biggest_whales: { primary: (p) => dollars(p.spend_usd), secondary: (p) => `${tokensShort(p.tokens_m)} tokens` },
+  sweariest: { primary: (p) => int(p.swears), secondary: (p) => `${p.swear_per_100} per 100` },
+  most_polite: { primary: (p) => `${int(p.please_count)} please`, secondary: (p) => `${ratio(p.politeness_ratio ?? 0)} : 1 polite` },
+  delegation: { primary: (p) => int(p.subagents), secondary: (p) => `${int(p.prompts)} prompts` },
+  night_owls: { primary: (p) => `${r1(p.night_pct)}%`, secondary: (p) => `${int(p.prompts)} prompts` },
+};
+
+/** One or two letters for the avatar monogram: "@old_king" is "OK", "@sam" is "SA", nobody is "?". */
+export function initialsOf(handle) {
+  const name = String(handle ?? '').replace(/^@/, '');
+  const parts = name.split(/[_.-]+/).filter(Boolean);
+  const letters = parts.length >= 2 ? parts[0][0] + parts[1][0] : name.slice(0, 2);
+  return letters.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 2) || '?';
+}
+
+/**
+ * The avatar for a handle, served by our own Worker (never a third party), or null when the
+ * handle is not one the Matrix accepts. Only [A-Za-z0-9_] ever reaches the path.
+ */
+export function avatarUrl(handle, apiBase = MATRIX_API) {
+  const h = matrixHandle(handle);
+  if (!h) return null;
+  let base;
+  try {
+    base = baseOf(apiBase);
+  } catch {
+    return null;
+  }
+  return `${base}/api/avatar/${encodeURIComponent(h.slice(1))}`;
+}
+const X_PROFILE = 'https://x.com/';
+/** The X profile for a handle the Matrix accepts, else null (no link is drawn). */
+export function xProfileUrl(handle) {
+  const h = matrixHandle(handle);
+  return h ? `${X_PROFILE}${h.slice(1)}` : null;
+}
+
+/**
+ * A -10..10 compass value as a mini gauge, in percent of the track: `at` is the dot, and the filled
+ * segment runs from the centre (`from`, `width`).
+ */
+export function gauge(v) {
+  const at = r1(((clamp(v, -10, 10) + 10) / 20) * 100);
+  return { at, from: Math.min(50, at), width: r1(Math.abs(at - 50)) };
+}
+const lean = (v, hi, lo) => `${v >= 0 ? hi : lo} ${r1(Math.abs(finite(v)))} of 10`;
+
+const normQuery = (q) => String(q ?? '').trim().replace(/^@+/, '').toLowerCase().slice(0, 31);
+function matchesQuery(p, q) {
+  if (!q) return true;
+  if (p.handle) return p.handle.slice(1).toLowerCase().includes(q);
+  return 'anonymous'.startsWith(q);
+}
+
+/** One Leaderboard row: every field is plain text or a number; `handle` is set only when it is safe to link. */
+function tableRow(key, p, rank) {
+  const c = p.command ?? point(null);
+  const stats = TABLE_STATS[key];
+  return {
+    rank,
+    id: p.id,
+    handle: matrixHandle(p.handle) ?? null,
+    who: p.handle ?? 'Anonymous',
+    initials: p.handle ? initialsOf(p.handle) : '?',
+    source: p.source,
+    sourceTag: p.source === 'cli' ? 'CLI' : 'Chat',
+    archetype: c.archetype || 'Unnamed',
+    provider: p.top_provider,
+    primary: stats.primary(p),
+    secondary: stats.secondary(p),
+    boss: c.y,
+    micro: c.x,
+    bossTitle: `Boss or Polite: ${lean(c.y, 'Boss', 'Polite')}`,
+    microTitle: `Vibe or Micro: ${lean(c.x, 'Micromanager', 'Vibe Coder')}`,
+    quadrant: (c.y >= 0 ? 0 : 2) + (c.x < 0 ? 0 : 1),
+    point: p,
+  };
+}
+
+/**
+ * The Leaderboard table: every plotted dot that qualifies for `board`, ranked by its metric, with
+ * the server's own top rows (ranked over everyone, also when the dots are a sample) merged on top.
+ * Search filters by handle without changing anyone's rank.
+ * @returns {{board: string, ranked: number, total: number, rows: object[]}}
+ *   ranked: everyone on the board; total: those matching the search; rows: the first `limit` of them.
+ */
+export function leaderboardRows({ points = [], boardPoints = null, board = 'tokens', source = 'all', query = '', limit = LEADERBOARD_PAGE } = {}) {
+  const key = Object.hasOwn(BOARD_RULES, board) ? board : 'tokens';
+  const top = boardPoints && Object.hasOwn(boardPoints, key) && Array.isArray(boardPoints[key]) ? boardPoints[key] : [];
+  const seen = new Set();
+  const ranked = [];
+  for (const p of [...filterPoints(top, source), ...rankPoints(filterPoints(points ?? [], source), key)]) {
+    if (!p?.id || seen.has(p.id)) continue;
+    seen.add(p.id);
+    ranked.push(p);
+  }
+  const q = normQuery(query);
+  const matching = [];
+  ranked.forEach((p, i) => { if (matchesQuery(p, q)) matching.push([p, i + 1]); });
+  const n = Math.max(0, Math.floor(finite(limit)));
+  return { board: key, ranked: ranked.length, total: matching.length, rows: matching.slice(0, n).map(([p, rank]) => tableRow(key, p, rank)) };
 }
 
 /** One line per dot for the hover / tap readout. Plain strings: the page puts them in textContent. */
@@ -535,6 +663,26 @@ ${axis(def.labels.top, cx, r1(y0 - gap))}
 ${axis(def.labels.bottom, cx, r1(y0 + S + gap + fs * 0.7))}
 ${axis(def.labels.left, r1(x0 - gap), cy, -90)}
 ${axis(def.labels.right, r1(x0 + S + gap), cy, 90)}
+</svg>`;
+}
+
+/**
+ * A tiny compass glyph for one Leaderboard row: four pastel quadrants, a crosshair and the dot.
+ * Accepts a point (its `command` compass, or the one `compassKey` names) or a bare {x, y}.
+ * Only clamped numbers reach the markup; the glyph is decorative (the button around it is labelled).
+ * @returns {string} an <svg> element
+ */
+export function renderMiniCompassSvg(pt, theme = 'light', { size = 30, compassKey = 'command' } = {}) {
+  const { api } = compassKeys(compassKey);
+  const c = pt?.[api] ?? pt ?? {};
+  const x = r1(clamp(c.x, -10, 10)), y = r1(clamp(c.y, -10, 10));
+  const C = PALETTE[theme === 'dark' ? 'dark' : 'light'];
+  const s = Math.round(clamp(size, 16, 96)) || 30;
+  const S = s - 2, h = r1(S / 2), mid = r1(1 + S / 2);
+  const dx = r1(1 + ((x + 10) / 20) * S), dy = r1(1 + ((10 - y) / 20) * S);
+  const quads = [[1, 1], [mid, 1], [1, mid], [mid, mid]].map(([qx, qy], i) => `<rect x="${qx}" y="${qy}" width="${h}" height="${h}" fill="${C.q[i]}"/>`).join('');
+  return `<svg class="lb-mini" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${s} ${s}" width="${s}" height="${s}" aria-hidden="true" focusable="false">
+${quads}<path d="M${mid},1v${S}M1,${mid}h${S}" stroke="${C.ink}" stroke-opacity=".38" stroke-width=".8" fill="none"/><rect x="1" y="1" width="${S}" height="${S}" fill="none" stroke="${C.ink}" stroke-opacity=".55" stroke-width="1"/><circle cx="${xml(dx)}" cy="${xml(dy)}" r="${r1(s / 10)}" fill="${C.accent}" stroke="${C.paper}" stroke-width="1.2"/>
 </svg>`;
 }
 
