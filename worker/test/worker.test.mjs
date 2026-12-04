@@ -449,13 +449,41 @@ describe('GET /api/matrix', () => {
     assert.equal(body.leaderboards.biggest_whales.length, 10);
     // every read is an aggregate or a LIMITed query; nothing pulls the whole year
     const reads = env.DB.statements.filter(({ sql }) => /FROM submissions/.test(sql));
-    assert.equal(reads.length, 7, 'counts + points + 5 boards');
+    assert.equal(reads.length, 8, 'counts + points + 6 boards');
     for (const { sql, args } of reads) {
       if (/GROUP BY source/.test(sql)) continue;
       assert.match(sql, /LIMIT \?\d/, sql);
       assert.ok(args.at(-1) <= 2500, `bound limit ${args.at(-1)}`);
     }
-    assert.equal(reads.filter(({ args }) => args.at(-1) === 10).length, 5);
+    assert.equal(reads.filter(({ args }) => args.at(-1) === 10).length, 6);
+  });
+
+  test('tokens leaderboard: tokens_m > 0 only, ordered by tokens_m DESC then spend_usd DESC', async () => {
+    const people = [
+      { client_id: 'tok_aaaaaaaaaaaaaaaa1', handle: '@mid', tokens_m: 50, spend_usd: 10 },
+      { client_id: 'tok_aaaaaaaaaaaaaaaa2', handle: '@top', tokens_m: 900, spend_usd: 1 },
+      { client_id: 'tok_aaaaaaaaaaaaaaaa3', handle: '@tie_rich', tokens_m: 50, spend_usd: 999 },
+      { client_id: 'tok_aaaaaaaaaaaaaaaa4', handle: '@none', tokens_m: 0, spend_usd: 5000, prompts: 10 },
+      { client_id: 'tok_aaaaaaaaaaaaaaaa5', handle: '@chat', tokens_m: 7, source: 'export' },
+    ];
+    for (const p of people) assert.equal((await submit(payload(p))).status, 200);
+    const { body } = await matrix('?year=2026');
+    assert.deepEqual(body.leaderboards.tokens.map((e) => e.handle), ['@top', '@tie_rich', '@mid', '@chat']);
+    assert.deepEqual(body.leaderboards.tokens.map((e) => e.rank), [1, 2, 3, 4]);
+    assert.equal(body.leaderboards.tokens[0].tokens_m, 900);
+    assert.ok(!body.leaderboards.tokens.some((e) => e.handle === '@none'), 'zero tokens never ranks');
+    assert.equal(body.leaderboards.biggest_whales[0].handle, '@none', 'whales board unchanged');
+    // every pre-existing board key is still present
+    for (const k of ['sweariest', 'most_polite', 'biggest_whales', 'night_owls', 'delegation', 'tokens']) assert.ok(Array.isArray(body.leaderboards[k]), k);
+    const cli = (await matrix('?year=2026&source=cli')).body;
+    assert.deepEqual(cli.leaderboards.tokens.map((e) => e.handle), ['@top', '@tie_rich', '@mid']);
+    const chat = (await matrix('?year=2026&source=chat')).body;
+    assert.deepEqual(chat.leaderboards.tokens.map((e) => e.handle), ['@chat']);
+    // the partial index exists and the planner can use it
+    const plan = env.DB.rows(
+      "EXPLAIN QUERY PLAN SELECT id FROM submissions WHERE year = 2026 AND tokens_m > 0 ORDER BY tokens_m DESC, spend_usd DESC LIMIT 10",
+    );
+    assert.ok(plan.some((r) => /idx_sub_lb_tokens/.test(r.detail)), JSON.stringify(plan));
   });
 });
 
@@ -925,3 +953,320 @@ describe('rate limiting', () => {
 function createHashHex(s) {
   return createHash('sha256').update(s).digest('hex');
 }
+
+// ----------------------------------------------------------------------------- avatar proxy
+
+describe('GET /api/avatar/:handle', () => {
+  const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+  const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1]);
+  const WEBP = new Uint8Array([...new TextEncoder().encode('RIFF'), 0x24, 0, 0, 0, ...new TextEncoder().encode('WEBPVP8 ')]);
+  const AVIF = new Uint8Array([0, 0, 0, 0x1c, ...new TextEncoder().encode('ftypavif'), 0, 0, 0, 0]);
+  const SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  const HTML = new TextEncoder().encode('<!doctype html><script>alert(document.cookie)</script>');
+
+  let calls;
+  /** A mock upstream: `respond(url, init)` returns a Response (or throws). */
+  const upstream = (respond) => {
+    env.AVATAR_FETCH = async (url, init) => {
+      calls.push({ url, init });
+      return respond(url, init);
+    };
+  };
+  const image = (bytes, type, headers = {}) => () => new Response(bytes, { status: 200, headers: { 'Content-Type': type, ...headers } });
+  const seedHandle = async (handle) => {
+    let clean = String(handle ?? '');
+    try { clean = decodeURIComponent(clean); } catch { return; }
+    clean = clean.replace(/^@/, '');
+    if (!/^[A-Za-z0-9_]{1,30}$/.test(clean)) return;
+    await worker.fetch(req('POST', '/api/submit', { body: payload({ handle: `@${clean}`, client_id: `avatar_test_${clean.toLowerCase().padEnd(20, '0')}` }) }), env);
+  };
+  const avatar = async (handle, opts = {}) => {
+    if (!opts.unregistered) await seedHandle(handle);
+    return worker.fetch(req('GET', `/api/avatar/${handle}`, opts), env, opts.ctx);
+  };
+
+  beforeEach(() => {
+    calls = [];
+  });
+
+  function assertImageHeaders(res, mime) {
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('Content-Type'), mime);
+    assert.equal(res.headers.get('Cache-Control'), 'public, max-age=86400');
+    assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(res.headers.get('Referrer-Policy'), 'no-referrer');
+    assert.equal(res.headers.get('Cross-Origin-Resource-Policy'), 'cross-origin');
+    assert.equal(res.headers.get('Content-Security-Policy'), "default-src 'none'");
+  }
+
+  function assertMiss(res, ttl = 3600) {
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get('Cache-Control'), `public, max-age=${ttl}`);
+    assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(res.headers.get('Cross-Origin-Resource-Policy'), 'cross-origin');
+    assert.equal(res.headers.get('Content-Type'), null, 'a miss carries no body type');
+  }
+
+  for (const [name, bytes, mime] of [['PNG', PNG, 'image/png'], ['JPEG', JPEG, 'image/jpeg'], ['WebP', WEBP, 'image/webp'], ['AVIF', AVIF, 'image/avif']]) {
+    test(`serves a real ${name} with strict headers`, async () => {
+      upstream(image(bytes, `${mime}; charset=binary`));
+      const res = await avatar('SomeUser_1');
+      assertImageHeaders(res, mime);
+      assert.deepEqual(new Uint8Array(await res.arrayBuffer()), bytes);
+    });
+  }
+
+  test('upstream request: lowercased handle, fallback=false, UA and a timeout signal', async () => {
+    upstream(image(PNG, 'image/png'));
+    const res = await avatar('%40AFloresep');
+    assert.equal(res.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://unavatar.io/x/afloresep?fallback=false');
+    assert.equal(new Headers(calls[0].init.headers).get('User-Agent'), 'llm-wrapped-matrix/1.0');
+    assert.ok(calls[0].init.signal instanceof AbortSignal);
+    const at = await avatar('@AFloresep');
+    assert.equal(at.status, 200, 'literal leading @ is accepted too');
+  });
+
+  test('allowed origin gets CORS (for canvas export); foreign origins do not', async () => {
+    upstream(image(PNG, 'image/png'));
+    assert.equal((await avatar('someone')).headers.get('Access-Control-Allow-Origin'), ORIGIN);
+    assert.equal((await avatar('someone', { origin: 'https://evil.example' })).headers.get('Access-Control-Allow-Origin'), null);
+  });
+
+  test('rejects invalid handles with 400 invalid_handle and never calls upstream', async () => {
+    upstream(image(PNG, 'image/png'));
+    const bad = ['a'.repeat(31), 'bad-handle', 'has.dot', '%3Cscript%3E', '..%2F..%2Fetc', '%2F', '@@double', '%E0%A4%A', 'sp%20ace', '%40', 'x/y', 'ü'];
+    for (const h of bad) {
+      const res = await avatar(h);
+      assert.equal(res.status, 400, h);
+      assert.deepEqual(await res.json(), { ok: false, error: 'invalid_handle' }, h);
+    }
+    assert.equal((await avatar('')).status, 400, 'empty handle is invalid');
+    assert.equal(calls.length, 0);
+    assert.equal((await avatar('a'.repeat(30))).status, 200, '30 chars is fine');
+  });
+
+  test('non-GET methods are 405', async () => {
+    upstream(image(PNG, 'image/png'));
+    const res = await worker.fetch(req('POST', '/api/avatar/someone', { body: {} }), env);
+    assert.equal(res.status, 405);
+    assert.equal(calls.length, 0);
+  });
+
+  test('rejects SVG, HTML and octet-stream content types', async () => {
+    for (const [bytes, type] of [[SVG, 'image/svg+xml'], [HTML, 'text/html'], [PNG, 'application/octet-stream'], [PNG, ''], [PNG, 'image/gif']]) {
+      env = { ...env };
+      upstream(image(bytes, type));
+      const res = await avatar('victim');
+      assertMiss(res);
+      assert.equal((await res.arrayBuffer()).byteLength, 0, `no bytes relayed for ${type}`);
+    }
+  });
+
+  test('rejects spoofed Content-Type headers by magic bytes', async () => {
+    for (const [bytes, type] of [[SVG, 'image/png'], [HTML, 'image/jpeg'], [JPEG, 'image/png'], [PNG, 'image/webp'], [new Uint8Array(64), 'image/avif']]) {
+      env = { ...env };
+      upstream(image(bytes, type));
+      assertMiss(await avatar('spoof'));
+    }
+  });
+
+  test('rejects bodies over 200 KB, even with a lying or missing Content-Length, and empty bodies', async () => {
+    const big = new Uint8Array(204_801);
+    big.set(PNG);
+    const exact = new Uint8Array(204_800);
+    exact.set(PNG);
+    // declared too large
+    upstream(image(exact, 'image/png', { 'Content-Length': '999999' }));
+    assertMiss(await avatar('a1'));
+    // no Content-Length, streamed in chunks past the cap
+    upstream(() => {
+      let sent = 0;
+      const stream = new ReadableStream({
+        pull(c) {
+          if (sent >= 300_000) return c.close();
+          const chunk = new Uint8Array(16_384);
+          if (sent === 0) chunk.set(PNG);
+          sent += chunk.length;
+          c.enqueue(chunk);
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'image/png' } });
+    });
+    assertMiss(await avatar('a2'));
+    // lying small Content-Length on a big body
+    upstream(image(big, 'image/png', { 'Content-Length': '100' }));
+    assertMiss(await avatar('a3'));
+    // empty
+    upstream(image(new Uint8Array(0), 'image/png'));
+    assertMiss(await avatar('a4'));
+    // exactly at the cap is fine
+    upstream(image(exact, 'image/png'));
+    const ok = await avatar('a5');
+    assertImageHeaders(ok, 'image/png');
+    assert.equal((await ok.arrayBuffer()).byteLength, 204_800);
+  });
+
+  test('upstream 404 becomes a 404 cached for an hour (no repeat upstream call)', async () => {
+    upstream(() => new Response('not found', { status: 404, headers: { 'Content-Type': 'text/html' } }));
+    assertMiss(await avatar('ghost'));
+    const again = await avatar('ghost');
+    assertMiss(again);
+    assert.equal(again.headers.get('X-Avatar-Cache'), 'MEM');
+    assert.equal(calls.length, 1);
+  });
+
+  test('timeouts, network errors, 429 and 5xx are short-lived 404s with short isolate backoff', async () => {
+    upstream(() => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); });
+    assertMiss(await avatar('slow'), 60);
+    assertMiss(await avatar('slow'), 60);
+    assert.equal(calls.length, 1, 'short isolate backoff prevents hammering a failing upstream');
+    for (const status of [429, 500, 503]) {
+      upstream(() => new Response('x', { status }));
+      assertMiss(await avatar(`flaky${status}`), 60);
+    }
+    // a body that errors mid-stream (e.g. timeout during read) is handled too
+    upstream(() => new Response(new ReadableStream({
+      start(c) { c.enqueue(PNG); c.error(new DOMException('timeout', 'TimeoutError')); },
+    }), { status: 200, headers: { 'Content-Type': 'image/png' } }));
+    assertMiss(await avatar('midstream'), 60);
+    // a fresh isolate/backoff window recovers cleanly
+    env = { ...env };
+    upstream(image(PNG, 'image/png'));
+    assertImageHeaders(await avatar('slow'), 'image/png');
+  });
+
+  test('per-isolate memory cache is per env and serves repeats without upstream', async () => {
+    upstream(image(PNG, 'image/png'));
+    const first = await avatar('cached');
+    assert.equal(first.headers.get('X-Avatar-Cache'), 'MISS');
+    const second = await avatar('CACHED');
+    assert.equal(second.headers.get('X-Avatar-Cache'), 'MEM');
+    assertImageHeaders(second, 'image/png');
+    assert.deepEqual(new Uint8Array(await second.arrayBuffer()), PNG);
+    assert.equal(calls.length, 1);
+    env = { ...env }; // a new env (as in a new test) gets a fresh cache
+    assert.equal((await avatar('cached')).headers.get('X-Avatar-Cache'), 'MISS');
+    assert.equal(calls.length, 2);
+  });
+
+  describe('with caches.default', () => {
+    let store, waits, hadCaches;
+    beforeEach(() => {
+      store = new Map();
+      waits = [];
+      hadCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+      const keyOf = (k) => (typeof k === 'string' ? k : k.url);
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: {
+          default: {
+            async match(k) { const hit = store.get(keyOf(k)); return hit ? hit.clone() : undefined; },
+            async put(k, res) { store.set(keyOf(k), res.clone()); },
+            async delete(k) { return store.delete(keyOf(k)); },
+          },
+        },
+      });
+    });
+    const restore = () => {
+      if (hadCaches) Object.defineProperty(globalThis, 'caches', hadCaches);
+      else delete globalThis.caches;
+    };
+    const ctx = () => ({ waitUntil: (p) => waits.push(p) });
+
+    test('a 200 is stored for 24 h under the normalized key and a repeat hits the edge cache', async () => {
+      try {
+        upstream(image(JPEG, 'image/jpeg'));
+        const first = await avatar('@Edge_User', { ctx: ctx() });
+        assertImageHeaders(first, 'image/jpeg');
+        assert.equal(first.headers.get('X-Avatar-Cache'), 'MISS');
+        assert.equal(waits.length, 1, 'cache.put handed to ctx.waitUntil');
+        await Promise.all(waits);
+        assert.deepEqual([...store.keys()], ['https://avatar.cache/api/avatar/edge_user']);
+        const stored = store.get('https://avatar.cache/api/avatar/edge_user');
+        assert.equal(stored.headers.get('Cache-Control'), 'public, max-age=86400');
+        assert.equal(stored.headers.get('Access-Control-Allow-Origin'), null, 'CORS is never cached');
+
+        env = { ...env }; // fresh isolate memory: the hit must come from caches.default
+        const hit = await avatar('edge_user', { ctx: ctx() });
+        assertImageHeaders(hit, 'image/jpeg');
+        assert.equal(hit.headers.get('X-Avatar-Cache'), 'HIT');
+        assert.equal(hit.headers.get('Access-Control-Allow-Origin'), ORIGIN, 'CORS added per request');
+        assert.deepEqual(new Uint8Array(await hit.arrayBuffer()), JPEG);
+        assert.equal(calls.length, 1, 'no upstream call on an edge hit');
+      } finally {
+        restore();
+      }
+    });
+
+    test('a definitive miss is stored for 1 h; transient failures are never stored', async () => {
+      try {
+        upstream(image(SVG, 'image/svg+xml'));
+        assertMiss(await avatar('svg_user', { ctx: ctx() }));
+        await Promise.all(waits);
+        const stored = store.get('https://avatar.cache/api/avatar/svg_user');
+        assert.equal(stored.status, 404);
+        assert.equal(stored.headers.get('Cache-Control'), 'public, max-age=3600');
+        env = { ...env };
+        const hit = await avatar('svg_user', { ctx: ctx() });
+        assertMiss(hit);
+        assert.equal(hit.headers.get('X-Avatar-Cache'), 'HIT');
+        assert.equal(calls.length, 1);
+
+        upstream(() => { throw new DOMException('timeout', 'TimeoutError'); });
+        assertMiss(await avatar('timeout_user', { ctx: ctx() }), 60);
+        await Promise.all(waits);
+        assert.ok(!store.has('https://avatar.cache/api/avatar/timeout_user'));
+      } finally {
+        restore();
+      }
+    });
+
+    test('a poisoned edge entry (wrong bytes for its type) is not served', async () => {
+      try {
+        store.set('https://avatar.cache/api/avatar/poisoned', new Response(HTML, { status: 200, headers: { 'Content-Type': 'image/png' } }));
+        upstream(image(PNG, 'image/png'));
+        const res = await avatar('poisoned', { ctx: ctx() });
+        assertImageHeaders(res, 'image/png');
+        assert.equal(res.headers.get('X-Avatar-Cache'), 'MISS');
+        assert.deepEqual(new Uint8Array(await res.arrayBuffer()), PNG);
+      } finally {
+        restore();
+      }
+    });
+  });
+
+  test('security: rejects unregistered handles without calling upstream, blocks redirects, and coalesces concurrent misses', async () => {
+    upstream(image(PNG, 'image/png'));
+    const stranger = await avatar('not_on_board', { unregistered: true });
+    assertMiss(stranger, 60);
+    assert.equal(calls.length, 0, 'never calls upstream for handles absent from submissions');
+
+    // redirect: 'manual' must be passed and 3xx rejected
+    upstream(() => new Response(null, { status: 302, headers: { Location: 'https://evil.example/pic.png' } }));
+    const redir = await avatar('redir_user');
+    assertMiss(redir, 3600);
+    assert.equal(calls.at(-1).init.redirect, 'manual');
+
+    // concurrent misses coalesce into one upstream fetch
+    calls = [];
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    upstream(async () => {
+      await gate;
+      return new Response(PNG, { status: 200, headers: { 'Content-Type': 'image/png' } });
+    });
+    await seedHandle('burst_user');
+    const p1 = worker.fetch(req('GET', '/api/avatar/burst_user'), env);
+    const p2 = worker.fetch(req('GET', '/api/avatar/burst_user'), env);
+    const p3 = worker.fetch(req('GET', '/api/avatar/burst_user'), env);
+    await new Promise((r) => setTimeout(r, 15));
+    release();
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r3.status, 200);
+    assert.equal(calls.length, 1, 'three concurrent misses produce one upstream request');
+  });
+});

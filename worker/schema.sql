@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS submissions (
   updated_at        TEXT NOT NULL
 );
 
--- GET /api/matrix: per-source counts, the latest 2,500 dots, and five LIMIT 10 leaderboards.
+-- GET /api/matrix: per-source counts, the latest 2,500 dots, and six LIMIT 10 leaderboards.
 CREATE INDEX IF NOT EXISTS idx_submissions_year_source         ON submissions (year, source);
 CREATE INDEX IF NOT EXISTS idx_submissions_year_updated        ON submissions (year, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_submissions_year_source_updated ON submissions (year, source, updated_at DESC);
@@ -52,6 +52,8 @@ CREATE INDEX IF NOT EXISTS idx_submissions_year_polite         ON submissions (y
 CREATE INDEX IF NOT EXISTS idx_submissions_year_spend          ON submissions (year, spend_usd DESC);
 CREATE INDEX IF NOT EXISTS idx_submissions_year_night          ON submissions (year, night_pct DESC);
 CREATE INDEX IF NOT EXISTS idx_submissions_year_subagents      ON submissions (year, subagents DESC);
+CREATE INDEX IF NOT EXISTS idx_sub_lb_tokens ON submissions (year, tokens_m DESC, spend_usd DESC, updated_at ASC) WHERE tokens_m > 0;
+CREATE INDEX IF NOT EXISTS idx_submissions_handle_lower ON submissions (LOWER(handle)) WHERE handle IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS rate_limits (
   ip_hash TEXT    NOT NULL,  -- 'post:<sha256>' or 'del:<sha256>'

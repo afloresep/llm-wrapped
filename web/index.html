@@ -2,7 +2,7 @@
 <html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://llm-wrapped-matrix.afloresep01.workers.dev; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://llm-wrapped-matrix.afloresep01.workers.dev; font-src 'self' data:; connect-src 'self' https://llm-wrapped-matrix.afloresep01.workers.dev; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>LLM Wrapped</title>
 <meta name="description" content="Your year with AI on twelve cards. Computed on your machine, carried in the URL fragment, never uploaded.">
@@ -22,6 +22,11 @@
   <section class="landing" id="landing">
     <header class="masthead">
       <span class="brand">LLM Wrapped</span>
+      <nav class="tabs" aria-label="Sections">
+        <a class="tab" href="./" id="nav-wrapped" aria-current="page">Wrapped</a>
+        <button class="tab" type="button" id="nav-leaderboard">Leaderboard</button>
+        <button class="tab" type="button" id="nav-matrix">Matrix</button>
+      </nav>
       <nav class="links" aria-label="Elsewhere">
         <a class="icon-btn" href="https://x.com/afloresep" target="_blank" rel="noopener noreferrer" aria-label="@afloresep on X">
           <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
@@ -69,7 +74,7 @@
       <section class="way start" id="way-demo" aria-label="Demo and file import">
         <div class="start-row">
           <button class="btn primary" type="button" id="try-demo">Try interactive demo</button>
-          <button class="btn" type="button" id="open-matrix">2026 Community Matrix</button>
+          <button class="btn" type="button" id="open-matrix">2026 Leaderboard &amp; Matrix</button>
         </div>
         <p class="fine" id="drop-hint"><button class="link" type="button" id="open-export">Or drop a ChatGPT / Claude export (.json / .zip)</button> anywhere on this page. It is parsed in this tab and goes nowhere.</p>
       </section>
@@ -112,7 +117,7 @@
           </button>
         </div>
         <button class="btn quiet" type="button" id="copy-link">Copy link</button>
-        <button class="btn quiet" type="button" id="matrix-open">Matrix</button>
+        <button class="btn quiet" type="button" id="matrix-open">Leaderboard</button>
         <button class="btn" type="button" id="mode" aria-pressed="false"><span class="extra" id="mode-prefix">Share </span><span id="mode-label">Studio</span> <span class="extra" id="mode-extra">(All 12 Cards)</span></button>
       </div>
     </header>
@@ -171,11 +176,15 @@
     </div>
   </section>
 
-  <section class="matrix" id="matrix" aria-labelledby="matrix-title" hidden>
+  <section class="matrix" id="matrix" aria-labelledby="matrix-title" data-tab="leaderboard" hidden>
     <header class="topbar matrix-bar">
       <a class="brand" href="./" id="matrix-home" aria-label="LLM Wrapped, back to the start">LLM Wrapped <span>2026</span></a>
+      <nav class="tabs" aria-label="Sections">
+        <button class="tab" type="button" id="matrix-back" title="Back to the start">Wrapped</button>
+        <button class="tab" type="button" id="mx-tab-leaderboard" data-mx-tab="leaderboard" aria-current="page">Leaderboard</button>
+        <button class="tab" type="button" id="mx-tab-matrix" data-mx-tab="matrix">Matrix</button>
+      </nav>
       <div class="tools">
-        <button class="btn quiet" type="button" id="matrix-back">Back to the cards</button>
         <button class="icon-btn" type="button" data-action="theme" aria-pressed="false" aria-label="Dark mode">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
         </button>
@@ -185,50 +194,65 @@
     <div class="mx-wrap">
       <header class="mx-head">
         <div class="mx-intro">
-          <h1 id="matrix-title">2026 Community Matrix</h1>
-          <p class="mx-count" id="matrix-count" aria-live="polite">Opening the Matrix</p>
-          <p class="fine">Self-reported summary stats. Every dot is someone who chose to send a few summary numbers. No prompts, no file paths, no repo names.</p>
+          <h1 id="matrix-title">2026 Leaderboard</h1>
+          <p class="mx-count" id="matrix-count" aria-live="polite">Opening the Leaderboard</p>
+          <p class="fine">Self-reported summary stats · Opt-in. Every row is someone who chose to send a few summary numbers. No prompts, no file paths, no repo names.</p>
         </div>
         <div class="mx-actions">
-          <button class="btn primary" type="button" id="matrix-plot" data-plot>Plot my dot</button>
+          <button class="btn primary" type="button" id="matrix-plot" data-plot>+ Plot my stats</button>
           <button class="btn" type="button" id="matrix-png">Download Matrix PNG</button>
         </div>
       </header>
 
-      <div class="mx-controls">
-        <div class="seg" id="matrix-source" role="group" aria-label="Which data source"></div>
-        <div class="seg" id="matrix-compass" role="group" aria-label="Which compass"></div>
-      </div>
-
       <p class="notice" id="matrix-status" role="status" hidden></p>
-      <p class="mx-load" id="matrix-load-row" hidden><button class="btn primary" type="button" id="matrix-load">Load 2026 Community Matrix</button><span class="fine">Nothing is requested until you press it.</span></p>
+      <p class="mx-load" id="matrix-load-row" hidden><button class="btn primary" type="button" id="matrix-load">Load 2026 Leaderboard / Matrix</button><span class="fine">Nothing is requested until you press it.</span></p>
 
-      <div class="mx-main">
-        <figure class="mx-plot" id="matrix-plot-box" aria-describedby="matrix-inspect"></figure>
-        <aside class="mx-side" aria-label="Dot details and where you land">
-          <div class="mx-inspect" id="matrix-inspect" aria-live="polite">
-            <p class="fine" id="matrix-inspect-hint">Hover or tap a dot to see who it is.</p>
-            <dl class="mx-readout" id="matrix-readout" hidden>
-              <dt class="vh">Who</dt><dd class="mx-who" id="mx-r-who"></dd>
-              <dt class="vh">Archetype</dt><dd id="mx-r-arch"></dd>
-              <dt class="vh">Source</dt><dd><span class="mx-tag" id="mx-r-src"></span></dd>
-              <dt class="vh">Swearing</dt><dd class="mx-num" id="mx-r-swear"></dd>
-              <dt class="vh">Spend</dt><dd class="mx-num" id="mx-r-spend"></dd>
-            </dl>
-          </div>
-          <div class="mx-where" id="matrix-where" hidden>
-            <h2>Where you land</h2>
-            <ul id="matrix-where-list"></ul>
-          </div>
-          <p class="mx-legend fine" aria-hidden="true"><span><i class="k-cli"></i>CLI logs</span><span><i class="k-chat"></i>Chat exports</span><span><i class="k-you"></i>You</span></p>
-        </aside>
-      </div>
+      <section class="lb" id="lb-pane" aria-label="Leaderboard">
+        <div class="lb-metrics" id="board-tabs" role="tablist" aria-label="Rank by"></div>
+        <div class="lb-filters">
+          <div class="seg" id="lb-source" role="group" aria-label="Which data source"></div>
+          <label class="lb-search">
+            <span class="vh">Search handles</span>
+            <input id="lb-search" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search @handle..." maxlength="31">
+          </label>
+        </div>
+        <div class="lb-board" role="tabpanel" aria-labelledby="matrix-title">
+          <div class="lb-cols" aria-hidden="true"><span class="c-rank">Rank</span><span>Builder</span><span class="c-metric" id="lb-col-metric">Tokens</span><span class="c-boss">Boss</span><span class="c-micro">Micro</span><span class="c-compass">Compass</span></div>
+          <ol class="lb-table" id="board-rows"></ol>
+          <p class="fine lb-empty" id="board-empty" hidden>Nobody on this board yet.</p>
+        </div>
+        <div class="lb-foot">
+          <p class="fine" id="lb-note" aria-live="polite"></p>
+          <button class="btn quiet" type="button" id="lb-more" hidden>Show 50 more</button>
+        </div>
+      </section>
 
-      <section class="mx-board" aria-labelledby="board-title">
-        <h2 id="board-title">Leaderboards</h2>
-        <div class="seg mx-tabs" id="board-tabs" role="tablist" aria-label="Leaderboards"></div>
-        <ol class="mx-rows" id="board-rows" role="tabpanel" aria-labelledby="board-title"></ol>
-        <p class="fine" id="board-empty" hidden>Nobody on this board yet.</p>
+      <section class="mx-pane" id="mx-pane" aria-label="Community Matrix" hidden>
+        <div class="mx-controls">
+          <div class="seg" id="matrix-source" role="group" aria-label="Which data source"></div>
+          <div class="seg" id="matrix-compass" role="group" aria-label="Which compass"></div>
+        </div>
+
+        <div class="mx-main">
+          <figure class="mx-plot" id="matrix-plot-box" aria-describedby="matrix-inspect"></figure>
+          <aside class="mx-side" aria-label="Dot details and where you land">
+            <div class="mx-inspect" id="matrix-inspect" aria-live="polite">
+              <p class="fine" id="matrix-inspect-hint">Hover or tap a dot to see who it is.</p>
+              <dl class="mx-readout" id="matrix-readout" hidden>
+                <dt class="vh">Who</dt><dd class="mx-who" id="mx-r-who"></dd>
+                <dt class="vh">Archetype</dt><dd id="mx-r-arch"></dd>
+                <dt class="vh">Source</dt><dd><span class="mx-tag" id="mx-r-src"></span></dd>
+                <dt class="vh">Swearing</dt><dd class="mx-num" id="mx-r-swear"></dd>
+                <dt class="vh">Spend</dt><dd class="mx-num" id="mx-r-spend"></dd>
+              </dl>
+            </div>
+            <div class="mx-where" id="matrix-where" hidden>
+              <h2>Where you land</h2>
+              <ul id="matrix-where-list"></ul>
+            </div>
+            <p class="mx-legend fine" aria-hidden="true"><span><i class="k-cli"></i>CLI logs</span><span><i class="k-chat"></i>Chat exports</span><span><i class="k-you"></i>You</span></p>
+          </aside>
+        </div>
       </section>
     </div>
   </section>

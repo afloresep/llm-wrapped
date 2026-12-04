@@ -1013,8 +1013,9 @@ test('viewer: static, self-contained, works offline (no external URLs, fonts sel
   }
   for (const font of readdirSync(join(web_, 'fonts'))) assert.equal(readFileSync(join(web_, 'fonts', font)).toString('latin1', 0, 4), 'wOF2', `${font} is a woff2 file`);
   const sources = ['index.html', 'styles.css', ...readdirSync(join(web_, 'src')).filter((f) => f.endsWith('.js')).map((f) => `src/${f}`), ...readdirSync(join(web_, 'src/core')).map((f) => `src/core/${f}`)];
-  // three outbound links, all plain <a href>: the coffee page and the two header icons
-  const allowed = /^https:\/\/buymeacoffee\.com\/afloresep$|^https:\/\/x\.com\/afloresep$|^https:\/\/github\.com\/afloresep\/llm-wrapped$|^http:\/\/www\.w3\.org\//;
+  // three outbound links, all plain <a href>: the coffee page and the two header icons, plus the X
+  // profile prefix that Leaderboard handles link to (matrix.js builds it only for a valid handle)
+  const allowed = /^https:\/\/buymeacoffee\.com\/afloresep$|^https:\/\/x\.com\/afloresep$|^https:\/\/x\.com\/$|^https:\/\/github\.com\/afloresep\/llm-wrapped$|^http:\/\/www\.w3\.org\//;
   for (const f of sources) {
     const code = readFileSync(join(web_, f), 'utf8');
     for (const [url] of code.matchAll(/https?:\/\/[^\s"'`<>)\\]+/g)) {
@@ -1655,7 +1656,10 @@ test('matrix: the sanitizer reads only known medians, string ids and the five se
   assert.equal(out.total, 9000);
   assert.equal(out.sampled, true);
   assert.equal(out.source, 'chat');
-  assert.deepEqual(Object.keys(out.leaderboards), matrix.BOARDS.map((b) => b.key), 'only the five known boards');
+  assert.deepEqual(Object.keys(out.leaderboards), matrix.BOARDS.map((b) => b.key), 'only the six known boards');
+  assert.deepEqual(Object.keys(out.boardPoints), matrix.BOARDS.map((b) => b.key));
+  assert.deepEqual(out.boardPoints.sweariest.map((p) => p.id), out.leaderboards.sweariest.map((r) => r.id), 'the same rows, as cleaned points');
+  assert.equal(out.boardPoints.biggest_whales[0].handle, null, 'a hostile handle is dropped by the sanitizer');
   const sw = out.leaderboards.sweariest;
   assert.equal(sw.length, 8, 'at most ten entries are read; the two bad ones among them are dropped');
   assert.deepEqual(sw[0], { rank: 1, id: 'old_king', who: '@old_king', source: 'CLI', metric: '90 per 100 prompts', secondary: '90 swears' });
@@ -1665,6 +1669,7 @@ test('matrix: the sanitizer reads only known medians, string ids and the five se
   assert.deepEqual(out.leaderboards.biggest_whales, [{ rank: 1, id: 'whale', who: 'Anonymous', source: 'CLI', metric: '$99,999', secondary: '5.0M tokens' }]);
   assert.deepEqual(out.leaderboards.night_owls, []);
   assert.equal(matrix.sanitizeMatrix({ points: [] }).leaderboards, null, 'no boards sent: the page ranks its dots itself');
+  assert.equal(matrix.sanitizeMatrix({ points: [] }).boardPoints, null);
   assert.equal(matrix.sanitizeMatrix({ sampled: 'yes' }).sampled, false);
   assert.equal(matrix.sanitizeMatrixPayload, matrix.sanitizeMatrix);
 });
@@ -1706,7 +1711,9 @@ function fakeElement(tag = 'div') {
     tagName: String(tag).toUpperCase(), hidden: false, disabled: false, checked: false, value: '', textContent: '', innerHTML: '', className: '', type: '', title: '', content: '',
     dataset: {}, style: { setProperty() {} }, attrs: {}, children: [], listeners: {}, isConnected: true,
     classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
-    clientWidth: 560, clientHeight: 560, offsetWidth: 0, offsetHeight: 0, firstElementChild: null,
+    clientWidth: 560, clientHeight: 560, offsetWidth: 0, offsetHeight: 0,
+    // markup written through innerHTML stands in as one child (the landing page mounts its peek cards this way)
+    get firstElementChild() { return this.innerHTML ? (this.markupChild ??= fakeElement()) : null; },
     addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
     fire(type, event = {}) { return Promise.all((this.listeners[type] ?? []).map((fn) => fn({ target: this, currentTarget: this, preventDefault() {}, ...event }))); },
     setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k] ?? null; }, removeAttribute(k) { delete this.attrs[k]; },
@@ -1831,8 +1838,12 @@ test('page: landing on #matrix makes zero requests; Load, filters, server boards
     await settle();
     assert.deepEqual(calls.map((c) => [c.method, c.url]), [['GET', 'https://matrix.example.test/api/matrix?year=2026&source=all']]);
     assert.equal($('matrix-load-row').hidden, true);
-    assert.match($('matrix-count').textContent, /^9,000 real devs plotted/);
-    assert.match(allText($('board-rows')), /@old_king .*90 per 100 prompts/, 'server leaderboard rendered');
+    assert.match($('matrix-count').textContent, /^9,000 real devs plotted · 8,000 from CLI · 1,000 from chats$/);
+    assert.equal(allText($('board-rows')).trim(), '', 'Matrix-only load renders no hidden Leaderboard rows or avatars');
+    await clickIn({ mxTab: 'leaderboard' });
+    assert.equal(allText($('board-rows')).trim(), '', 'Tokens is the default board, and nobody here logged tokens');
+    await clickIn({ board: 'sweariest' });
+    assert.match(allText($('board-rows')), /@old_king .*90 .*90 per 100/, 'server leaderboard rendered');
     assert.ok(!sample.some((p) => p.id === 'old_king'), 'that winner is past the scatter cap');
     assert.match(allText($('matrix-where-list')), /Based on the latest 2,500 plotted devs/, 'sampled footnote');
 
@@ -1961,6 +1972,10 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(page)[1];
   const connect = /(?:^|; )connect-src ([^;]+)/.exec(policy)[1].trim().split(/\s+/);
   assert.deepEqual(connect, MATRIX_API ? ["'self'", MATRIX_API] : ["'self'"], 'connect-src is the page plus, at most, the Matrix API');
+  // images: the page, data/blob URLs for exports, and only our own Worker for avatars (no third party)
+  const img = /(?:^|; )img-src ([^;]+)/.exec(policy)[1].trim().split(/\s+/);
+  assert.deepEqual(img, ["'self'", 'data:', 'blob:', 'https://llm-wrapped-matrix.afloresep01.workers.dev']);
+  assert.ok(MATRIX_API === '' || img.includes(MATRIX_API), 'avatars come from the Matrix API origin');
   assert.match(policy, /(?:^|; )script-src 'self'(?:;|$)/);
   assert.ok(headers.includes(`Content-Security-Policy: ${policy}; frame-ancestors 'none'`));
   // no inline script, no way to point the page at another API from the URL
@@ -1990,15 +2005,35 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   assert.equal([...renderMx.matchAll(/innerHTML/g)].length, 1, 'the one innerHTML is the escaped SVG');
   assert.match(renderMx, /box\.innerHTML = renderMatrixSvg\(/);
   assert.match(renderMx, /\.textContent = d\.who/);
+  // the Leaderboard table: createElement and textContent, and one innerHTML for the numbers-only glyph
+  const renderLb = main.slice(main.indexOf('// ── the Leaderboard table ──'), main.indexOf('// ── the opt-in dialog ──'));
+  assert.deepEqual([...renderLb.matchAll(/[\w.]+\.innerHTML = [^;]+/g)].map((m) => m[0]), ['open.innerHTML = renderMiniCompassSvg(r.point, state.theme)']);
+  assert.doesNotMatch(renderLb, /insertAdjacentHTML|outerHTML|document\.write/);
+  assert.match(renderLb, /const href = xProfileUrl\(r\.handle\);/, 'links only through the validating helper');
+  assert.match(renderLb, /a\.rel = 'noopener noreferrer';/);
+  assert.match(renderLb, /const src = avatarUrl\(r\.handle, MATRIX_API\);/, 'avatars only through the validating helper');
+  assert.match(renderLb, /img\.referrerPolicy = 'no-referrer';/);
+  assert.match(renderLb, /img\.addEventListener\('error', \(\) => \{ img\.hidden = true; avatarMiss\.add\(src\); \}\)/, 'a missing avatar falls back to the monogram');
   // the markup the view and the dialog need
-  for (const id of ['open-matrix', 'matrix-open', 'plot-me', 'studio-plot', 'matrix', 'matrix-title', 'matrix-count', 'matrix-source', 'matrix-compass', 'matrix-plot', 'matrix-png', 'matrix-plot-box', 'matrix-inspect', 'matrix-where', 'board-tabs', 'board-rows', 'matrix-dialog', 'mxd-handle', 'mxd-anon', 'mxd-json', 'mxd-submit', 'mxd-remove']) assert.match(page, new RegExp(`id="${id}"`), `index.html has #${id}`);
-  assert.match(page, />2026 Community Matrix</);
-  assert.match(page, /<h1 id="matrix-title">2026 Community Matrix<\/h1>/);
+  for (const id of ['open-matrix', 'matrix-open', 'plot-me', 'studio-plot', 'matrix', 'matrix-title', 'matrix-count', 'matrix-source', 'matrix-compass', 'matrix-plot', 'matrix-png', 'matrix-plot-box', 'matrix-inspect', 'matrix-where', 'board-tabs', 'board-rows', 'matrix-dialog', 'mxd-handle', 'mxd-anon', 'mxd-json', 'mxd-submit', 'mxd-remove', 'nav-wrapped', 'nav-leaderboard', 'nav-matrix', 'mx-tab-leaderboard', 'mx-tab-matrix', 'lb-pane', 'mx-pane', 'lb-source', 'lb-search', 'lb-more', 'lb-col-metric']) assert.match(page, new RegExp(`id="${id}"`), `index.html has #${id}`);
+  assert.match(page, /<button class="btn" type="button" id="open-matrix">2026 Leaderboard &amp; Matrix<\/button>/);
+  assert.match(page, /<button class="btn quiet" type="button" id="matrix-open">Leaderboard<\/button>/);
+  assert.match(page, /<h1 id="matrix-title">2026 Leaderboard<\/h1>/);
+  assert.match(page, /<button class="btn primary" type="button" id="matrix-plot" data-plot>\+ Plot my stats<\/button>/);
+  assert.match(page, /placeholder="Search @handle\.\.\."/);
+  // the section tabs: Wrapped, Leaderboard, Matrix on the landing masthead and on the community bar
+  const masthead = /<header class="masthead">[\s\S]*?<\/header>/.exec(page)[0];
+  assert.match(masthead, /<nav class="tabs" aria-label="Sections">\s*<a class="tab" href="\.\/" id="nav-wrapped" aria-current="page">Wrapped<\/a>\s*<button class="tab" type="button" id="nav-leaderboard">Leaderboard<\/button>\s*<button class="tab" type="button" id="nav-matrix">Matrix<\/button>\s*<\/nav>/);
+  assert.ok(masthead.indexOf('class="tabs"') < masthead.indexOf('@afloresep on X'), 'tabs sit before the X, GitHub and theme icons');
+  const bar = /<header class="topbar matrix-bar">[\s\S]*?<\/header>/.exec(page)[0];
+  assert.match(bar, /id="matrix-back"[^>]*>Wrapped<\/button>\s*<button class="tab" type="button" id="mx-tab-leaderboard" data-mx-tab="leaderboard" aria-current="page">Leaderboard<\/button>\s*<button class="tab" type="button" id="mx-tab-matrix" data-mx-tab="matrix">Matrix<\/button>/);
+  assert.match(page, /<section class="lb" id="lb-pane"[^>]*>/);
+  assert.match(page, /<section class="mx-pane" id="mx-pane"[^>]* hidden>/, 'the Leaderboard is the first tab');
   assert.match(page, />Plot me on the Matrix</);
   assert.match(page, /Stay anonymous \(plot my dot without a handle\)/);
   assert.match(page, /<summary id="mxd-size">Inspect the exact bytes sent<\/summary>/);
-  assert.match(page, /<button class="btn primary" type="button" id="matrix-load">Load 2026 Community Matrix<\/button>/);
-  assert.match(page, /<p class="fine">Self-reported summary stats\./);
+  assert.match(page, /<button class="btn primary" type="button" id="matrix-load">Load 2026 Leaderboard \/ Matrix<\/button>/);
+  assert.match(page, /<p class="fine">Self-reported summary stats · Opt-in\./);
   assert.match(page, /id="mxd-anon-note" hidden>[^<]*Previously published data may already have been copied\.<\/p>/);
   assert.match(page, /id="mxd-ephemeral" hidden>[^<]*close this tab[^<]*remove/);
   // "Remove my dot" lives outside the deck-only block, so it is offered with no deck or the demo open
@@ -2012,6 +2047,8 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   assert.match(page, /id="matrix-dialog" role="dialog" aria-modal="true" aria-labelledby="mxd-title" hidden/);
   assert.match(page, /<section class="matrix" id="matrix"[^>]* hidden>/, 'the view starts hidden');
   for (const label of ['Sweariest', 'Most Polite', 'Compute Whales', '3 AM Owls', 'Delegation']) assert.ok(matrix.BOARDS.some((b) => b.label === label), label);
+  assert.deepEqual(matrix.BOARDS.map((b) => b.tab), ['Tokens', 'Spend', 'Swears', 'Polite', 'Subagents', '3 AM Owls'], 'six sort tabs, Tokens first');
+  assert.equal(matrix.BOARDS[0].key, 'tokens');
   assert.deepEqual(matrix.SOURCE_FILTERS.map((f) => f.label), ['All', 'CLI logs', 'Chat exports']);
   // copy rules hold in the new markup, styles and strings
   const css = readFileSync(join(web_, 'styles.css'), 'utf8');
@@ -2020,6 +2057,12 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
     assert.doesNotMatch(mx, re, `matrix.js: ${what}`);
   }
   assert.doesNotMatch(css + page, /eyebrow|kicker|text-transform:\s*uppercase/i);
+  assert.doesNotMatch(main + css, /—/, 'no em dash in the page code either');
+  // every number in the table lines up
+  for (const sel of ['.lb-rank', '.lb-stat', '.lb-foot']) assert.match(css, new RegExp(`\\${sel}\\{[^}]*tabular-nums`), `${sel} uses tabular-nums`);
+  // the phone layout drops the two gauges, keeps rank, builder, metric and compass
+  assert.match(css, /@media \(max-width:680px\)\{[\s\S]*?\.lb-cols,\.lb-row\{grid-template-columns:30px minmax\(0,1fr\) auto 36px;[\s\S]*?\.lb-row \.lb-gauge\{display:none\}/);
+  assert.match(css, /--gold:#C6973B; --silver:#8B93A1; --bronze:#B86B43;/);
   // every custom property the stylesheet reads without a fallback is defined (the save sheet once used --surface / --line)
   const defined = new Set([...css.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
   const used = new Set([...css.matchAll(/var\((--[a-z0-9-]+)\s*\)/g)].map((m) => m[1]));
@@ -2029,6 +2072,262 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   assert.match(main, /raw === 'matrix' \|\| raw\.startsWith\('matrix&'\)/);
   assert.match(main, /\['studio', 'matrix'\]\.includes\(params\.get\('view'\)\)/);
   assert.match(main, /'&view=matrix'/);
+  assert.match(main, /raw === 'leaderboard' \|\| raw\.startsWith\('leaderboard&'\)/);
+  assert.match(main, /'&view=leaderboard'/);
+});
+
+// ----------------------------------------------------------------------------- leaderboard v2
+const walk = (n) => [n, ...(n.children ?? []).flatMap(walk)];
+
+test('leaderboard: renderMiniCompassSvg draws four quadrants, a crosshair and the exact dot, from numbers only', () => {
+  const svg = matrix.renderMiniCompassSvg({ command: { x: 4, y: -6, archetype: '<script>alert(1)</script>' } }, 'light');
+  assert.match(svg, /^<svg class="lb-mini" xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 30 30" width="30" height="30" aria-hidden="true" focusable="false">/);
+  assert.equal(svg.match(/<rect /g).length, 5, 'four quadrants and the frame');
+  for (const fill of ['#F2CFC2', '#CEDBF0', '#CFE2D4', '#EFE0AE']) assert.ok(svg.includes(`fill="${fill}"`), fill);
+  assert.match(svg, /<path d="M15,1v28M1,15h28"/, 'crosshair through the centre');
+  // x = 4 sits 70% across, y = -6 sits 80% down the 28-unit square
+  assert.match(svg, /<circle cx="20\.6" cy="23\.4" r="3" fill="#B8422B" stroke="#F6F4EE"/);
+  assert.doesNotMatch(svg, /script|alert|archetype|undefined|NaN|—/, 'no strings reach the glyph');
+  const dark = matrix.renderMiniCompassSvg({ command: { x: 4, y: -6 } }, 'dark');
+  assert.match(dark, /fill="#DF7862" stroke="#18191C"/);
+  for (const fill of ['#442E2B', '#2D333F', '#2C3733', '#3B382D']) assert.ok(dark.includes(`fill="${fill}"`), fill);
+  // a bare {x, y}, the corners, another compass and a bigger size
+  assert.match(matrix.renderMiniCompassSvg({ x: -10, y: 10 }), /<circle cx="1" cy="1"/);
+  assert.match(matrix.renderMiniCompassSvg({ x: 10, y: -10 }), /<circle cx="29" cy="29"/);
+  assert.match(matrix.renderMiniCompassSvg({ command: { x: 0, y: 0 }, scale: { x: 10, y: 10 } }, 'light', { compassKey: 'vibe' }), /<circle cx="29" cy="1"/);
+  assert.match(matrix.renderMiniCompassSvg({ x: 0, y: 0 }, 'light', { size: 60 }), /viewBox="0 0 60 60" width="60" height="60"[\s\S]*<circle cx="30" cy="30" r="6"/);
+  // hostile or missing input lands in the centre, never in the markup
+  for (const bad of [{ command: { x: '"><img src=x onerror=alert(1)>', y: {} } }, { x: NaN, y: Infinity }, null, undefined, 'x', { command: null }]) {
+    const out = matrix.renderMiniCompassSvg(bad, '"><b>');
+    assert.match(out, /<circle cx="15" cy="15"/, JSON.stringify(bad));
+    assert.doesNotMatch(out, /onerror|<img|<b>|NaN|undefined/);
+  }
+});
+
+test('leaderboard: avatars and X links exist only for handles the Matrix accepts', () => {
+  const base = 'https://matrix.example.test';
+  assert.equal(matrix.avatarUrl('@old_king', base), 'https://matrix.example.test/api/avatar/old_king');
+  assert.equal(matrix.avatarUrl('sam', `${base}/`), 'https://matrix.example.test/api/avatar/sam');
+  assert.equal(matrix.avatarUrl('@dev'), MATRIX_API ? `${MATRIX_API}/api/avatar/dev` : null, 'defaults to our own Worker');
+  assert.equal(matrix.xProfileUrl('@sam_99'), 'https://x.com/sam_99');
+  const hostile = ['<img src=x onerror=alert(1)>', '@a.b', '@dash-ed', '@admin', '@Anonymous', 'javascript:alert(1)', '@../../etc', '@a/b', '@a?b=1', '@a#b', '@ spaced', null, undefined, '', '@', 'x'.repeat(31), 42, {}, ['@sam']];
+  for (const bad of hostile) {
+    assert.equal(matrix.avatarUrl(bad, base), null, `no avatar for ${String(bad)}`);
+    assert.equal(matrix.xProfileUrl(bad), null, `no link for ${String(bad)}`);
+  }
+  for (const badBase of ['', 'javascript:alert(1)', 'http://evil.example', 'https://evil.example/path', 'data:text/html,x']) assert.equal(matrix.avatarUrl('@sam', badBase), null, badBase);
+  assert.equal(matrix.initialsOf('@old_king'), 'OK');
+  assert.equal(matrix.initialsOf('@sam'), 'SA');
+  assert.equal(matrix.initialsOf('@a.b'), 'AB');
+  assert.equal(matrix.initialsOf(null), '?');
+  // a handle the share format keeps but the Matrix refuses is shown as text: no avatar, no link
+  const pts = matrix.sanitizeMatrix({ points: [dot('t', { handle: '@dot.ted', tokens_m: 5 }), dot('g', { handle: '@good', tokens_m: 9 }), dot('x', { handle: '<img src=x>', tokens_m: 7 })] }).points;
+  const rows = matrix.leaderboardRows({ points: pts }).rows;
+  assert.deepEqual(rows.map((r) => [r.id, r.handle, r.who, r.initials]), [['g', '@good', '@good', 'GO'], ['x', null, 'Anonymous', '?'], ['t', null, '@dot.ted', 'DT']]);
+  for (const r of rows) assert.equal(matrix.xProfileUrl(r.handle) === null, r.handle === null);
+});
+
+test('leaderboard: tokens board sorts by tokens then spend, merges the server top rows, and search keeps ranks', () => {
+  const pts = matrix.sanitizeMatrix({ points: [
+    dot('a', { tokens_m: 100, spend_usd: 5, handle: '@alpha' }),
+    dot('b', { tokens_m: 300, spend_usd: 1, handle: '@bravo', x: -4, y: 6 }),
+    dot('c', { tokens_m: 100, spend_usd: 9, handle: '@charlie' }),
+    dot('d', { tokens_m: 0, handle: '@delta' }),
+    dot('e', { tokens_m: 168200, spend_usd: 57682, source: 'export', handle: '@echo_x' }),
+    dot('f', { tokens_m: 50 }),
+  ] }).points;
+  const res = matrix.leaderboardRows({ points: pts });
+  assert.equal(res.board, 'tokens', 'Tokens is the default board');
+  assert.deepEqual(res.rows.map((r) => [r.rank, r.id]), [[1, 'e'], [2, 'b'], [3, 'c'], [4, 'a'], [5, 'f']], 'no tokens, no rank; ties go to the bigger bill');
+  assert.deepEqual([res.ranked, res.total], [5, 5]);
+  const top = res.rows[0];
+  assert.deepEqual([top.primary, top.secondary, top.sourceTag, top.archetype, top.provider], ['168.2B', '$57,682', 'Chat', 'Hands-Off Boss', 'Claude']);
+  assert.equal(res.rows[1].sourceTag, 'CLI');
+  assert.deepEqual([res.rows[1].boss, res.rows[1].micro, res.rows[1].quadrant], [6, -4, 0]);
+  assert.equal(res.rows[1].bossTitle, 'Boss or Polite: Boss 6 of 10');
+  assert.equal(res.rows[1].microTitle, 'Vibe or Micro: Vibe Coder 4 of 10');
+  assert.equal(res.rows[4].who, 'Anonymous');
+  // the other boards, formatted for the table
+  const spend = matrix.leaderboardRows({ points: pts, board: 'biggest_whales' }).rows;
+  assert.deepEqual([spend[0].id, spend[0].primary, spend[0].secondary], ['e', '$57,682', '168.2B tokens']);
+  const one = (board, extra) => matrix.leaderboardRows({ points: matrix.sanitizeMatrix({ points: [dot('z', extra)] }).points, board }).rows[0];
+  assert.deepEqual([one('sweariest', { prompts: 100, swears: 12 }).primary, one('sweariest', { prompts: 100, swears: 12 }).secondary], ['12', '12 per 100']);
+  assert.deepEqual([one('most_polite', { please_count: 30, impatient_count: 5 }).primary, one('most_polite', { please_count: 30, impatient_count: 5 }).secondary], ['30 please', '6 : 1 polite']);
+  assert.deepEqual([one('delegation', { subagents: 1388, prompts: 500 }).primary, one('delegation', { subagents: 1388, prompts: 500 }).secondary], ['1,388', '500 prompts']);
+  assert.equal(one('night_owls', { night_pct: 24 }).primary, '24%');
+  assert.equal(matrix.tokensShort(4.2), '4.2M');
+  assert.equal(matrix.tokensShort(573), '573M');
+  assert.equal(matrix.tokensShort(1_100_000), '1.1T');
+  assert.equal(matrix.leaderboardRows({ points: pts, board: 'evil' }).board, 'tokens');
+  assert.equal(matrix.leaderboardRows({ points: pts, board: '__proto__' }).board, 'tokens');
+  // source filter
+  assert.deepEqual(matrix.leaderboardRows({ points: pts, source: 'cli' }).rows.map((r) => r.id), ['b', 'c', 'a', 'f']);
+  assert.deepEqual(matrix.leaderboardRows({ points: pts, source: 'chat' }).rows.map((r) => r.id), ['e']);
+  // the server's own top rows (ranked over everyone) go on top, once, even when the dots are a sample
+  const sampled = matrix.sanitizeMatrix({ sampled: true, points: pts, leaderboards: { tokens: [dot('king', { tokens_m: 999999, handle: '@king' }), dot('b', { tokens_m: 300, handle: '@bravo' })] } });
+  const merged = matrix.leaderboardRows({ points: sampled.points, boardPoints: sampled.boardPoints });
+  assert.deepEqual(merged.rows.map((r) => [r.rank, r.id]), [[1, 'king'], [2, 'b'], [3, 'e'], [4, 'c'], [5, 'a'], [6, 'f']]);
+  // search filters by handle and keeps everyone's real rank
+  assert.deepEqual(matrix.leaderboardRows({ points: pts, query: '@CHAR' }).rows.map((r) => [r.rank, r.id]), [[3, 'c']]);
+  assert.deepEqual(matrix.leaderboardRows({ points: pts, query: '  echo' }).rows.map((r) => [r.rank, r.id]), [[1, 'e']]);
+  assert.deepEqual(matrix.leaderboardRows({ points: pts, query: 'anon' }).rows.map((r) => r.id), ['f']);
+  const none = matrix.leaderboardRows({ points: pts, query: 'zzz' });
+  assert.deepEqual([none.rows.length, none.total, none.ranked], [0, 0, 5]);
+  // fifty rows per page
+  const many = matrix.sanitizeMatrix({ points: Array.from({ length: 120 }, (_, i) => dot(`m${i}`, { tokens_m: 1000 - i })) }).points;
+  const page1 = matrix.leaderboardRows({ points: many });
+  assert.deepEqual([page1.rows.length, page1.total, page1.rows.at(-1).rank], [50, 120, 50]);
+  assert.equal(matrix.LEADERBOARD_PAGE, 50);
+  assert.equal(matrix.leaderboardRows({ points: many, limit: 100 }).rows.length, 100);
+  // gauges: percent of the track, filled from the centre
+  assert.deepEqual(matrix.gauge(4), { at: 70, from: 50, width: 20 });
+  assert.deepEqual(matrix.gauge(-10), { at: 0, from: 0, width: 50 });
+  assert.deepEqual(matrix.gauge('x'), { at: 50, from: 50, width: 0 });
+  // the computed boards include tokens too
+  assert.deepEqual(matrix.computeLeaderboards(pts).tokens.map((r) => r.id), ['e', 'b', 'c', 'a', 'f']);
+  assert.equal(matrix.computeLeaderboards(pts).tokens[0].metric, '168.20B tokens');
+});
+
+test('page: Leaderboard and Matrix tabs switch in place; landing, #leaderboard and &view=leaderboard stay at zero requests until asked', async (t) => {
+  if (typeof (await import('node:module')).registerHooks !== 'function') return t.skip('module.registerHooks needs Node >= 22.15');
+  const pts = [
+    dot('p1', { handle: '@good_dev', tokens_m: 500, spend_usd: 200, x: 4, y: 6 }),
+    dot('p2', { handle: '@dot.ted', tokens_m: 300, spend_usd: 900 }),
+    dot('p3', { tokens_m: 100, source: 'export' }),
+  ];
+  const body = { year: 2026, source: 'all', total: 3, sampled: true, counts_by_source: { cli: 2, export: 1, memory: 0 }, points: pts, medians: {},
+    leaderboards: { tokens: [dot('king', { handle: '<img src=x onerror=alert(1)>', tokens_m: 9000 })], biggest_whales: [], sweariest: [], most_polite: [], night_owls: [], delegation: [] } };
+  const api = async () => [200, body];
+
+  // 1) straight onto #leaderboard: a calm Load button and nothing else
+  const page = await bootPage('#leaderboard', { api });
+  const { $, calls, settle, clickIn } = page;
+  try {
+    await settle();
+    assert.equal(calls.length, 0, 'zero network on initial #leaderboard');
+    assert.equal($('matrix-load-row').hidden, false);
+    assert.equal($('matrix-title').textContent, '2026 Leaderboard');
+    assert.equal($('lb-pane').hidden, false);
+    assert.equal($('mx-pane').hidden, true);
+    assert.equal($('mx-tab-leaderboard').getAttribute('aria-current'), 'page');
+    assert.equal($('mx-tab-matrix').getAttribute('aria-current'), null);
+    // tabs, sort tabs and search before Load: still nothing requested
+    await clickIn({ mxTab: 'matrix' });
+    assert.equal($('matrix-title').textContent, '2026 Community Matrix');
+    assert.equal($('lb-pane').hidden, true);
+    assert.equal($('mx-pane').hidden, false);
+    assert.equal(location.hash, '#matrix');
+    await clickIn({ mxTab: 'leaderboard' });
+    assert.equal(location.hash, '#leaderboard');
+    await clickIn({ board: 'sweariest' });
+    $('lb-search').value = 'dev';
+    await $('lb-search').fire('input');
+    $('lb-search').value = '';
+    await $('lb-search').fire('input');
+    await clickIn({ board: 'tokens' });
+    await settle();
+    assert.equal(calls.length, 0, 'tabs, boards and search never arm the network');
+
+    // 2) Load: one GET, then everything is in this tab
+    await $('matrix-load').click();
+    await settle();
+    assert.deepEqual(calls.map((c) => [c.method, c.url]), [['GET', 'https://matrix.example.test/api/matrix?year=2026&source=all']]);
+    assert.equal($('matrix-count').textContent, '3 devs ranked · 2 from CLI · 1 from chats');
+    const rows = $('board-rows').children;
+    assert.deepEqual(rows.map((li) => li.dataset.lbId), ['king', 'p1', 'p2', 'p3'], 'server top row first, then the dots by tokens');
+    assert.deepEqual(rows.map((li) => li.className), ['lb-row', 'lb-row', 'lb-row', 'lb-row']);
+    assert.deepEqual(rows.map((li) => walk(li).find((n) => /^lb-rank/.test(n.className)).className), ['lb-rank m1', 'lb-rank m2', 'lb-rank m3', 'lb-rank']);
+    assert.equal($('lb-col-metric').textContent, 'Tokens');
+    assert.match(allText(rows[1]), /@good_dev .*Hands-Off Boss · Claude .*CLI .*500M .*\$200/);
+    assert.match(allText(rows[3]), /Anonymous .*Chat/);
+    // avatars and links: only the valid handle gets either, and the hostile one is plain "Anonymous"
+    const nodes = walk($('board-rows'));
+    const imgs = nodes.filter((n) => n.tagName === 'IMG');
+    assert.deepEqual(imgs.map((n) => n.src), ['https://matrix.example.test/api/avatar/good_dev']);
+    assert.deepEqual([imgs[0].alt, imgs[0].loading, imgs[0].decoding, imgs[0].referrerPolicy, imgs[0].className], ['', 'lazy', 'async', 'no-referrer', 'lb-av-img']);
+    await imgs[0].fire('error');
+    assert.equal(imgs[0].hidden, true, 'a missing avatar hides, the monogram shows');
+    await clickIn({ board: 'tokens' });
+    assert.equal(walk($('board-rows')).filter((n) => n.tagName === 'IMG').length, 0, 'a failed avatar is not requested again on re-render');
+    const links = nodes.filter((n) => n.tagName === 'A');
+    assert.deepEqual(links.map((n) => [n.href, n.target, n.rel, n.textContent]), [['https://x.com/good_dev', '_blank', 'noopener noreferrer', '@good_dev']]);
+    assert.match(allText(rows[2]), /@dot\.ted/, 'a handle the Matrix refuses is shown as text');
+    assert.match(allText(rows[0]), /^\s*1\s+\?\s+Anonymous/, 'the hostile server handle was dropped');
+    assert.ok(nodes.every((n) => !/onerror|<img/.test(`${n.textContent} ${n.innerHTML}`)), 'nothing hostile reaches the tree');
+    const glyphs = nodes.filter((n) => n.className === 'lb-compass');
+    assert.equal(glyphs.length, 4);
+    assert.ok(glyphs.every((n) => n.innerHTML.startsWith('<svg class="lb-mini"') && n.type === 'button'));
+    assert.equal(glyphs[1].getAttribute('aria-label'), 'Show @good_dev on the Matrix');
+    const gauges = nodes.filter((n) => /^lb-gauge/.test(n.className));
+    assert.equal(gauges.length, 8, 'a Boss and a Micro gauge per row');
+    assert.equal(gauges[2].title, 'Boss or Polite: Boss 6 of 10');
+    assert.equal(gauges[3].title, 'Vibe or Micro: Micromanager 4 of 10');
+    assert.equal(gauges[2].children[1].style.left, '80%');
+    assert.equal($('lb-note').textContent, '4 on this board · top rows ranked over everyone');
+    // search: live, by handle, real rank kept
+    $('lb-search').value = '@GOOD';
+    await $('lb-search').fire('input');
+    assert.deepEqual($('board-rows').children.map((li) => li.dataset.lbId), ['p1']);
+    assert.equal(walk($('board-rows').children[0]).find((n) => /^lb-rank/.test(n.className)).textContent, '2');
+    assert.equal($('lb-note').textContent, '1 of 4 on this board · top rows ranked over everyone');
+    $('lb-search').value = 'nobody_here';
+    await $('lb-search').fire('input');
+    assert.equal($('board-empty').hidden, false);
+    assert.equal($('board-empty').textContent, 'No handle on this board matches nobody_here.');
+    $('lb-search').value = '';
+    await $('lb-search').fire('input');
+    // sort tabs
+    await clickIn({ board: 'biggest_whales' });
+    assert.equal($('lb-col-metric').textContent, 'Spend');
+    assert.deepEqual($('board-rows').children.map((li) => li.dataset.lbId), ['p2', 'p1'], 'nobody else has a bill');
+    assert.deepEqual($('board-tabs').children.map((b) => [b.textContent, b.getAttribute('aria-selected')]), [['Tokens', 'false'], ['Spend', 'true'], ['Swears', 'false'], ['Polite', 'false'], ['Subagents', 'false'], ['3 AM Owls', 'false']]);
+    // a row opens that dot on the Matrix tab
+    await clickIn({ lbId: 'p1' });
+    assert.equal($('mx-pane').hidden, false);
+    assert.equal($('matrix-title').textContent, '2026 Community Matrix');
+    assert.equal($('mx-r-who').textContent, '@good_dev');
+    assert.equal(location.hash, '#matrix');
+    await clickIn({ mxTab: 'leaderboard' });
+    await settle();
+    assert.equal(calls.length, 1, 'tabs, search, sorting and rows are all served from memory');
+  } finally {
+    page.restore();
+  }
+
+  // 2) the landing page: nothing until a tab is pressed, then exactly one GET
+  for (const [id, tab] of [['nav-leaderboard', 'leaderboard'], ['nav-matrix', 'matrix']]) {
+    const home = await bootPage('', { api });
+    try {
+      await home.settle();
+      assert.equal(home.calls.length, 0, 'zero network on the landing page');
+      await home.$(id).click();
+      await home.settle();
+      assert.deepEqual(home.calls.map((c) => c.method), ['GET'], `${id} is the explicit ask`);
+      assert.equal(location.hash, `#${tab}`);
+      assert.equal(home.$('lb-pane').hidden, tab !== 'leaderboard');
+      assert.equal(home.$('mx-pane').hidden, tab !== 'matrix');
+    } finally {
+      home.restore();
+    }
+  }
+
+  // 3) a deck link with &view=leaderboard: zero requests on load, and Wrapped goes back to the cards
+  const enc = await web.encodeHash(cli.packShare(payload, { handle: '@afloresep' }));
+  const deck = await bootPage(`#d=${enc}&view=leaderboard`, { api });
+  try {
+    await deck.settle();
+    assert.equal(deck.calls.length, 0, 'zero network on initial #d=...&view=leaderboard');
+    assert.equal(deck.$('lb-pane').hidden, false);
+    assert.equal(deck.$('matrix-load-row').hidden, false);
+    assert.equal(deck.$('matrix-back').title, 'Back to the cards');
+    await deck.$('matrix-back').click();
+    await deck.settle();
+    assert.equal(deck.$('matrix').hidden, true);
+    assert.equal(deck.$('deck').hidden, false);
+    assert.equal(deck.calls.length, 0);
+  } finally {
+    deck.restore();
+  }
 });
 
 test('cli prompts: handle prompt skips on Enter, cleans valid handle, and Matrix prompt stays 0-network unless confirmed', async () => {

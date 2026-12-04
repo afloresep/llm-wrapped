@@ -245,6 +245,7 @@ export const LEADERBOARDS = Object.freeze({
   biggest_whales: { where: 'spend_usd > 0', order: 'spend_usd DESC, tokens_m DESC' },
   night_owls: { where: `prompts >= ${LEADERBOARD_MIN_PROMPTS} AND night_pct > 0`, order: 'night_pct DESC, prompts DESC' },
   delegation: { where: 'subagents > 0', order: 'subagents DESC, prompts DESC' },
+  tokens: { where: 'tokens_m > 0', order: 'tokens_m DESC, spend_usd DESC' },
 });
 
 /** Total rows for a source filter, from `SELECT source, COUNT(*) AS n ... GROUP BY source`. */

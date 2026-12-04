@@ -6,9 +6,10 @@
 //   GET     /api/matrix   ?year=2026&source=all|cli|export|memory|chat   (chat = export + memory)
 //   POST    /api/submit   upsert this browser's submission (keyed by SHA-256(client_id))
 //   DELETE  /api/submit   delete this browser's submission
+//   GET     /api/avatar/:handle   validated X profile photo proxy (JPEG/PNG/WebP/AVIF, <= 200 KB)
 //
 // GET /api/matrix never reads more than a few thousand narrow rows: one GROUP BY for the counts,
-// the latest MAX_POINTS dots, and five LIMIT 10 leaderboard queries. Successful responses are kept
+// the latest MAX_POINTS dots, and six LIMIT 10 leaderboard queries. Successful responses are kept
 // in the edge cache (caches.default) for 30 s and dropped early when a write lands.
 
 import {
@@ -388,6 +389,261 @@ async function handleDelete(request, env, ctx) {
   return json(request, env, 200, { ok: true, deleted: !!gone });
 }
 
+// ----------------------------------------------------------------------------- avatar proxy
+//
+// GET /api/avatar/:handle fetches an X profile photo through unavatar.io and re-serves it only after
+// strict checks: an allowlisted raster MIME type, a streamed 200 KB cap (Content-Length is only a
+// hint), and magic bytes that match the declared type. Anything else is a cacheable 404, so SVG,
+// HTML or a spoofed header can never be served from this origin. Hits come from caches.default,
+// then a small per-isolate Map (keyed per env via WeakMap so test envs never share state).
+
+export const AVATAR_MAX_BYTES = 204_800;
+export const AVATAR_TTL = 86_400; // 200 responses: 24 h
+export const AVATAR_MISS_TTL = 3_600; // definitive misses: 1 h, so missing avatars never hammer unavatar
+const AVATAR_TRANSIENT_TTL = 60; // timeouts, 429 and 5xx: retried soon, never stored
+const AVATAR_TIMEOUT_MS = 4_000;
+const AVATAR_CACHE_ORIGIN = 'https://avatar.cache';
+const AVATAR_HANDLE_RE = /^[A-Za-z0-9_]{1,30}$/;
+const AVATAR_MEM_MAX = 100;
+const AVATAR_MEM_MAX_BYTES = 4 * 1024 * 1024; // cap total isolate image memory at 4 MiB
+const AVATAR_MEM_TTL_MS = 15 * 60_000;
+const AVATAR_BACKOFF_MS = 30_000;
+const AVATAR_UPSTREAM_PER_MIN = 40;
+const AVATAR_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif']);
+const AVIF_BRANDS = new Set(['avif', 'avis', 'mif1', 'msf1']);
+const avatarStates = new WeakMap();
+
+function avatarState(env) {
+  if (!env || typeof env !== 'object') return null;
+  let st = avatarStates.get(env);
+  if (!st) {
+    st = { mem: new Map(), memBytes: 0, inFlight: new Map(), backoff: new Map(), minute: 0, upstreamHits: 0 };
+    avatarStates.set(env, st);
+  }
+  return st;
+}
+
+function avatarMemDelete(st, key) {
+  const old = st.mem.get(key);
+  if (!old) return;
+  st.memBytes -= old.bytes ? old.bytes.byteLength : 0;
+  st.mem.delete(key);
+}
+
+function avatarMemSet(st, key, entry) {
+  avatarMemDelete(st, key);
+  const size = entry.bytes ? entry.bytes.byteLength : 0;
+  if (size > AVATAR_MEM_MAX_BYTES) return;
+  while (st.mem.size >= AVATAR_MEM_MAX || (st.mem.size > 0 && st.memBytes + size > AVATAR_MEM_MAX_BYTES)) {
+    const oldest = st.mem.keys().next().value;
+    avatarMemDelete(st, oldest);
+  }
+  st.mem.set(key, entry);
+  st.memBytes += size;
+}
+
+/** `handle` from the raw path segment, or null. Accepts one leading `@`; returns it lowercased. */
+export function parseAvatarHandle(segment) {
+  if (typeof segment !== 'string' || segment.length === 0 || segment.length > 128) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+  if (decoded.startsWith('@')) decoded = decoded.slice(1);
+  return AVATAR_HANDLE_RE.test(decoded) ? decoded.toLowerCase() : null;
+}
+
+/** The image type the bytes really are (by magic number), or null. */
+export function sniffImageType(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 12) return null;
+  const ascii = (from, to) => String.fromCharCode(...bytes.subarray(from, to));
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  if (ascii(4, 8) === 'ftyp' && AVIF_BRANDS.has(ascii(8, 12))) return 'image/avif';
+  return null;
+}
+
+function avatarHeaders(request, env, extra) {
+  return {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    'Content-Security-Policy': "default-src 'none'",
+    Vary: 'Origin',
+    ...corsHeaders(request, env),
+    ...extra,
+  };
+}
+
+function avatarImage(request, env, mime, bytes, cacheState) {
+  return new Response(bytes, {
+    status: 200,
+    headers: avatarHeaders(request, env, {
+      'Content-Type': mime,
+      'Cache-Control': `public, max-age=${AVATAR_TTL}`,
+      'X-Avatar-Cache': cacheState,
+    }),
+  });
+}
+
+function avatarMiss(request, env, ttl, cacheState) {
+  return new Response(null, {
+    status: 404,
+    headers: avatarHeaders(request, env, { 'Cache-Control': `public, max-age=${ttl}`, 'X-Avatar-Cache': cacheState }),
+  });
+}
+
+/** Reads at most `max` bytes off the stream; null when it is longer (the stream is cancelled). */
+async function readCapped(body, max) {
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Fetches and validates one avatar. Returns { ok: true, mime, bytes }, { ok: false, transient: false }
+ * for a definitive miss (cacheable for an hour) or { ok: false, transient: true } for timeouts,
+ * network errors, 408, 429 and 5xx.
+ */
+async function fetchAvatar(env, lower) {
+  const doFetch = typeof env.AVATAR_FETCH === 'function' ? env.AVATAR_FETCH : globalThis.fetch;
+  let upstream;
+  try {
+    upstream = await doFetch(`https://unavatar.io/x/${encodeURIComponent(lower)}?fallback=false`, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(AVATAR_TIMEOUT_MS),
+      headers: { 'User-Agent': 'llm-wrapped-matrix/1.0' },
+    });
+  } catch {
+    return { ok: false, transient: true };
+  }
+  const discard = () => upstream?.body?.cancel?.().catch(() => {});
+  if (!upstream || upstream.status !== 200) {
+    discard();
+    const s = Number(upstream?.status) || 0;
+    return { ok: false, transient: s === 408 || s === 429 || s >= 500 };
+  }
+  const mime = (upstream.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+  if (!AVATAR_MIMES.has(mime)) {
+    discard();
+    return { ok: false, transient: false };
+  }
+  const declared = upstream.headers.get('Content-Length');
+  if (declared !== null && !(Number(declared) <= AVATAR_MAX_BYTES)) {
+    discard();
+    return { ok: false, transient: false };
+  }
+  let bytes;
+  try {
+    bytes = await readCapped(upstream.body, AVATAR_MAX_BYTES);
+  } catch {
+    return { ok: false, transient: true }; // timed out or reset mid-body
+  }
+  if (!bytes || bytes.length === 0) return { ok: false, transient: false };
+  if (sniffImageType(bytes) !== mime) return { ok: false, transient: false };
+  return { ok: true, mime, bytes };
+}
+
+async function handleAvatar(request, env, segment, ctx) {
+  const lower = parseAvatarHandle(segment);
+  if (!lower) throw new HttpError(400, 'invalid_handle');
+
+  const cache = edgeCache();
+  const cacheKey = cache ? new Request(`${AVATAR_CACHE_ORIGIN}/api/avatar/${lower}`) : null;
+  if (cache) {
+    const hit = await cache.match(cacheKey).catch(() => null);
+    if (hit) {
+      if (hit.status === 404) return avatarMiss(request, env, AVATAR_MISS_TTL, 'HIT');
+      const mime = (hit.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+      if (hit.status === 200 && AVATAR_MIMES.has(mime)) {
+        const bytes = await readCapped(hit.body, AVATAR_MAX_BYTES).catch(() => null);
+        if (bytes && bytes.length > 0 && sniffImageType(bytes) === mime) {
+          return avatarImage(request, env, mime, bytes, 'HIT');
+        }
+      }
+    }
+  }
+
+  const now = Date.now();
+  const st = avatarState(env);
+  if (st) {
+    const entry = st.mem.get(lower);
+    if (entry) {
+      if (entry.expires > now) {
+        return entry.ok ? avatarImage(request, env, entry.mime, entry.bytes, 'MEM') : avatarMiss(request, env, AVATAR_MISS_TTL, 'MEM');
+      }
+      avatarMemDelete(st, lower);
+    }
+    const backoffUntil = st.backoff.get(lower);
+    if (backoffUntil) {
+      if (backoffUntil > now) return avatarMiss(request, env, AVATAR_TRANSIENT_TTL, 'MISS');
+      st.backoff.delete(lower);
+    }
+  }
+
+  // Only proxy avatars for handles actually present on the leaderboard when DB is bound.
+  // Prevents strangers from using the Worker as an open X avatar scraper.
+  if (env.DB) {
+    const known = await env.DB.prepare('SELECT 1 AS ok FROM submissions WHERE LOWER(handle) = ?1 LIMIT 1').bind(`@${lower}`).first();
+    if (!known) return avatarMiss(request, env, AVATAR_TRANSIENT_TTL, 'MISS');
+  }
+
+  // Coalesce concurrent misses for the same handle and enforce a per-minute upstream cap.
+  let pending = st?.inFlight.get(lower);
+  if (!pending) {
+    if (st) {
+      const minute = Math.floor(now / 60_000);
+      if (st.minute !== minute) {
+        st.minute = minute;
+        st.upstreamHits = 0;
+      }
+      if (st.upstreamHits >= AVATAR_UPSTREAM_PER_MIN) return avatarMiss(request, env, AVATAR_TRANSIENT_TTL, 'MISS');
+      st.upstreamHits++;
+    }
+    pending = fetchAvatar(env, lower).finally(() => st?.inFlight.delete(lower));
+    st?.inFlight.set(lower, pending);
+  }
+  const result = await pending;
+  if (!result.ok && result.transient) {
+    if (st) {
+      if (st.backoff.size >= AVATAR_MEM_MAX) st.backoff.delete(st.backoff.keys().next().value);
+      st.backoff.set(lower, Date.now() + AVATAR_BACKOFF_MS);
+    }
+    return avatarMiss(request, env, AVATAR_TRANSIENT_TTL, 'MISS');
+  }
+
+  if (st) avatarMemSet(st, lower, { ...result, expires: Date.now() + AVATAR_MEM_TTL_MS });
+  if (cache) {
+    // Stored without CORS or per-request headers; those are added on every response.
+    const stored = result.ok
+      ? new Response(result.bytes, { status: 200, headers: { 'Content-Type': result.mime, 'Cache-Control': `public, max-age=${AVATAR_TTL}` } })
+      : new Response(null, { status: 404, headers: { 'Cache-Control': `public, max-age=${AVATAR_MISS_TTL}` } });
+    background(ctx, cache.put(cacheKey, stored));
+  }
+  return result.ok ? avatarImage(request, env, result.mime, result.bytes, 'MISS') : avatarMiss(request, env, AVATAR_MISS_TTL, 'MISS');
+}
+
 async function route(request, env, ctx) {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -411,6 +667,12 @@ async function route(request, env, ctx) {
     if (method === 'POST') return handleSubmit(request, env, ctx);
     if (method === 'DELETE') return handleDelete(request, env, ctx);
     throw new HttpError(405, 'method_not_allowed', { headers: { Allow: 'POST, DELETE, OPTIONS' } });
+  }
+  if (pathname.startsWith('/api/avatar/')) {
+    if (method !== 'GET') throw new HttpError(405, 'method_not_allowed', { headers: { Allow: 'GET' } });
+    const segment = pathname.slice('/api/avatar/'.length);
+    if (segment.includes('/')) throw new HttpError(400, 'invalid_handle');
+    return handleAvatar(request, env, segment, ctx);
   }
   throw new HttpError(404, 'not_found');
 }
