@@ -402,7 +402,7 @@ test('cards: all twelve render from the fixture in both themes and all three com
 
   // the handle is optional and comes from the link or the option, escaped either way
   const anon = web.unpackShare(cli.packShare(payload));
-  assert.match(text(renderCard('eras', anon)), /npx llm-wrapped LLM Wrapped 2026$/);
+  assert.match(text(renderCard('eras', anon)), /npx llm-wrapped by @afloresep$/);
   assert.match(text(renderCard('receipt', anon)), /\d npx llm-wrapped$/);
   assert.match(text(renderCard('eras', anon, { handle: '@other' })), /@other$/);
   assert.throws(() => renderCard('nope', view), /unknown card/);
@@ -841,7 +841,7 @@ test('prompt reply: every card says "From chat memory" and prints nothing a memo
   for (const [key, html] of Object.entries(cards)) {
     const t = text(html);
     if (key.startsWith('receipt')) assert.match(t, /Activity summary 2026 ChatGPT · from chat memory/, key);
-    else assert.match(html, /<footer class="sig"><code>npx llm-wrapped<\/code><span><span class="fit" data-fit="\d+">From chat memory<\/span><\/span><\/footer>/, key);
+    else assert.match(html, /<footer class="sig"><code>npx llm-wrapped<\/code><span><span class="fit" data-fit="\d+">From chat memory · by @afloresep<\/span><\/span><\/footer>/, key);
     assert.doesNotMatch(t, /tokens|List USD|Cache hit|Tool calls|tool calls|subagent|retries|rollbacks|ALL-CAPS|\?\?\?|longest|streak|words typed|conversations?\b|100% local|prompts audited|listed words|languages checked/i, key);
   }
   const receipt = text(cards['receipt:command:light']);
@@ -1497,7 +1497,7 @@ test('matrix: the plot and the share card escape every string and draw the commu
   const lonely = matrix.renderMatrixCardHtml({ points: [], total: 1, sourceFilter: 'cli' });
   assert.match(lonely, /1 real dev plotted/);
   assert.match(lonely, /CLI logs/);
-  assert.match(lonely, /LLM Wrapped 2026<\/span><\/footer>/);
+  assert.match(lonely, /by @afloresep<\/span><\/footer>/);
 });
 
 test('matrix: the network is opt-in and injectable; the browser id lives in localStorage and survives private mode', async () => {

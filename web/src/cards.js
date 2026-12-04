@@ -92,7 +92,7 @@ const fit = (html, width, cls = '') => `<span class="fit${cls ? ` ${cls}` : ''}"
 /** Card footer. Estimates say so on every card, next to the handle. */
 function sig(v, o, room = 200) {
   const handle = handleOf(v, o);
-  const who = isEst(v) ? fit(`${MEMORY_NOTE}${handle ? ` · ${esc(handle)}` : ''}`, room) : esc(handle ?? `LLM Wrapped ${finite(v.year)}`);
+  const who = isEst(v) ? fit(`${MEMORY_NOTE}${handle ? ` · ${esc(handle)}` : ' · by @afloresep'}`, room) : esc(handle ?? 'by @afloresep');
   return `<footer class="sig"><code>${CMD}</code><span>${who}</span></footer>`;
 }
 /**
