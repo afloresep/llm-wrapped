@@ -1013,9 +1013,9 @@ test('viewer: static, self-contained, works offline (no external URLs, fonts sel
   }
   for (const font of readdirSync(join(web_, 'fonts'))) assert.equal(readFileSync(join(web_, 'fonts', font)).toString('latin1', 0, 4), 'wOF2', `${font} is a woff2 file`);
   const sources = ['index.html', 'styles.css', ...readdirSync(join(web_, 'src')).filter((f) => f.endsWith('.js')).map((f) => `src/${f}`), ...readdirSync(join(web_, 'src/core')).map((f) => `src/core/${f}`)];
-  // three outbound links, all plain <a href>: the coffee page and the two header icons, plus the X
-  // profile prefix that Leaderboard handles link to (matrix.js builds it only for a valid handle)
-  const allowed = /^https:\/\/buymeacoffee\.com\/afloresep$|^https:\/\/x\.com\/afloresep$|^https:\/\/x\.com\/$|^https:\/\/github\.com\/afloresep\/llm-wrapped$|^https:\/\/unavatar\.io(?:\/x\/)?;?$|^http:\/\/www\.w3\.org\//;
+  // two outbound links, all plain <a href>: the two header icons, plus the X profile prefix that
+  // Leaderboard handles link to (matrix.js builds it only for a valid handle)
+  const allowed = /^https:\/\/x\.com\/afloresep$|^https:\/\/x\.com\/$|^https:\/\/github\.com\/afloresep\/llm-wrapped$|^https:\/\/unavatar\.io(?:\/x\/)?;?$|^http:\/\/www\.w3\.org\//;
   for (const f of sources) {
     const code = readFileSync(join(web_, f), 'utf8');
     for (const [url] of code.matchAll(/https?:\/\/[^\s"'`<>)\\]+/g)) {
@@ -1067,7 +1067,9 @@ test('viewer: static, self-contained, works offline (no external URLs, fonts sel
   assert.doesNotMatch(readFileSync(join(web_, 'src/cards.js'), 'utf8'), /story\.js|commentary|class="quiz|class="result|badge/);
   assert.doesNotMatch(readFileSync(join(web_, 'src/export-png.js'), 'utf8'), /story\.js|commentary|quiz/);
   for (const [re, what] of BANNED.slice(0, 3)) assert.doesNotMatch(page.replace(/<script[\s\S]*?<\/script>/g, ''), re, `index.html: ${what}`);
-  assert.match(readFileSync(join(web_, 'src/main.js'), 'utf8'), /Saved \$\{what\} · 0 bytes uploaded\. Made you laugh\? <a href="\$\{COFFEE\}"[^>]*>Buy @afloresep a coffee →<\/a>/);
+  assert.match(readFileSync(join(web_, 'src/main.js'), 'utf8'), /Saved \$\{what\} · 0 bytes uploaded\.`/);
+  // the coffee link lives in the CLI and the README, not on the page
+  for (const f of ['index.html', 'src/main.js']) assert.doesNotMatch(readFileSync(join(web_, f), 'utf8'), /buymeacoffee|a coffee/i, `web/${f} asks for a coffee`);
 });
 
 // ----------------------------------------------------------------------------- server + CLI
