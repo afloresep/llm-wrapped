@@ -945,6 +945,33 @@ test('privacy: credential files and tables are blocked by the allowlist', async 
   assert.equal(guard.audit.blocked, 12);
 });
 
+test('sqlite: iterate keeps working when garbage collection runs halfway through the rows', async () => {
+  const { setFlagsFromString } = await import('node:v8');
+  const { runInNewContext } = await import('node:vm');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc');
+  const tmp = mkdtempSync(join(tmpdir(), 'llm-wrapped-sqlite-'));
+  try {
+    const dir = join(tmp, '.local', 'share', 'opencode');
+    mkdirSync(dir, { recursive: true });
+    const w = new DatabaseSync(join(dir, 'opencode.db'));
+    w.exec('create table session_message (session_id text, type text, time_created integer, data text)');
+    const ins = w.prepare('insert into session_message values (?, ?, ?, ?)');
+    for (let i = 0; i < 300; i++) ins.run('s1', 'assistant', i, JSON.stringify({ i }));
+    w.close();
+    const db = await createGuard({ home: tmp }).openDb(join(dir, 'opencode.db'), 'test');
+    let rows = 0;
+    for (const _ of db.iterate('select data from session_message')) if (++rows % 50 === 0) gc();
+    db.close();
+    assert.equal(rows, 300, 'every row is read, the statement is not finalized mid-loop');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('privacy: no secrets, prompt text, paths, project or profile names in any output', async () => {
   const outputs = {
     payload: JSON.stringify(run.payload),

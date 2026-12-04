@@ -264,7 +264,12 @@ export function createGuard({ home = homedir() } = {}) {
         },
         iterate(sql, ...params) {
           guardSql(sql);
-          return db.prepare(sql).iterate(...params);
+          // node:sqlite finalizes a statement once it is garbage-collected, even halfway through iterating it
+          // ("statement has been finalized"). The generator keeps the statement reachable until the loop ends.
+          const stmt = db.prepare(sql);
+          return (function* () {
+            yield* stmt.iterate(...params);
+          })();
         },
         hasTable(name) {
           return !!db.prepare("select 1 as x from sqlite_master where type='table' and name=?").get(name);
