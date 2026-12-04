@@ -10,9 +10,9 @@ import { importFile, parsePromptReply, memoryPrompt } from './web-import.js';
 import { commentary, quizFor, judgeQuiz } from './story.js';
 import { MATRIX_API } from './matrix-config.js';
 import {
-  MATRIX_YEAR, SOURCE_FILTERS, BOARDS, SERVER_POINT_CAP, compassKeys, getClientId, getSubmittedId, hasSubmitted, setSubmitted,
+  MATRIX_YEAR, BOARDS, SERVER_POINT_CAP, compassKeys, getClientId, getSubmittedId, hasSubmitted, setSubmitted,
   canPersistClientId, getAnonPreference, setAnonPreference, inspectorJson,
-  buildSubmission, matrixHandle, computePercentiles, describePoint, filterPoints, renderMatrixSvg,
+  buildSubmission, matrixHandle, computePercentiles, describePoint, findRows, renderMatrixSvg,
   renderMatrixCardHtml, nearestPoint, isMatrixConfigured, fetchMatrix, submitMatrix, deleteMatrix,
   LEADERBOARD_PAGE, leaderboardRows, renderMiniCompassSvg, avatarUrl, xProfileUrl, gauge,
 } from './matrix.js';
@@ -629,11 +629,11 @@ async function downloadAll(button) {
 // ───────────────────────────── community matrix (opt-in) ─────────────────────────────
 // Nothing below runs until the person opens the Matrix view or presses a "Plot me" button.
 const MX_SIZE = 560; // the plot's SVG units; CSS scales it to the column
-// data: the response for `source`; cache: one response per source filter for this visit;
+// data: the community response; cache: the same response, kept for this visit;
 // armed: the person has asked for the Matrix at least once (before that, nothing is requested)
-// tab: 'leaderboard' | 'matrix'; board, query and limit drive the Leaderboard table; pinned: a row
-// opened on the Matrix that may not be among the plotted dots
-const mx = { data: null, cache: {}, armed: false, loading: false, error: null, source: 'all', tab: 'leaderboard', board: 'tokens', query: '', limit: LEADERBOARD_PAGE, selected: null, pinned: null };
+// tab: 'leaderboard' | 'matrix'; board, query and limit drive the Leaderboard table; find: the
+// Matrix directory search; selected / pinned: the highlighted dot (pinned may be past the scatter cap)
+const mx = { data: null, cache: null, armed: false, loading: false, error: null, tab: 'leaderboard', board: 'tokens', query: '', limit: LEADERBOARD_PAGE, find: '', selected: null, pinned: null };
 let mxRequest = 0;
 let matrixBusy = false; // one submit or delete at a time, shared by both buttons
 
@@ -691,23 +691,21 @@ async function loadMatrix({ force = false } = {}) {
     return;
   }
   mx.armed = true;
-  if (force) mx.cache = {};
-  const source = mx.source;
-  if (mx.cache[source]) {
-    mx.data = mx.cache[source];
+  if (force) mx.cache = null;
+  if (mx.cache) {
+    mx.data = mx.cache;
     mx.error = null;
     return renderMatrix();
   }
   const ticket = ++mxRequest;
-  mx.data = null; // never show one filter's dots under another filter's label
   mx.loading = true;
   mx.error = null;
   renderMatrix();
   try {
-    // the API filters, counts and ranks every source itself: each filter is its own request
-    const data = await fetchMatrix({ year: MATRIX_YEAR, source });
-    mx.cache[source] = data;
-    if (ticket === mxRequest && mx.source === source) mx.data = data;
+    // one request for everyone: the API counts and ranks every dot itself
+    const data = await fetchMatrix({ year: MATRIX_YEAR, source: 'all' });
+    mx.cache = data;
+    if (ticket === mxRequest) mx.data = data;
   } catch (e) {
     if (ticket === mxRequest) mx.error = { code: e.code ?? 'network', message: e.message };
   } finally {
@@ -741,9 +739,20 @@ function matrixSeg(container, items, current, attr) {
   }));
 }
 
+let mxMine = { mine: null, label: null }; // your dot, as of the last renderMatrix()
+let mxShown = null; // the dot in the inspector right now (hover preview or the selection)
+let findPoints = new Map(); // directory row id -> point, for picking a row
+
+/** The highlighted dot: a plotted one, or a pinned one from the Leaderboard or the directory. */
+function selectedPoint() {
+  if (!mx.selected) return null;
+  return mx.data?.points.find((p) => p.id === mx.selected) ?? (mx.pinned?.id === mx.selected ? mx.pinned : null);
+}
+
 function renderMatrix() {
-  const points = filterPoints(mx.data?.points ?? [], mx.source);
-  const { mine, label } = myDot();
+  const points = mx.data?.points ?? [];
+  mxMine = myDot();
+  const { mine, label } = mxMine;
   const compass = state.compass;
   const configured = isMatrixConfigured(MATRIX_API);
   const idle = !mx.data && !mx.loading && !mx.error; // nothing requested yet
@@ -762,11 +771,10 @@ function renderMatrix() {
   $('matrix-load-row').hidden = true;
   // header count
   const total = mx.data ? mx.data.total : 0;
-  const c = mx.data?.counts_by_source;
   $('matrix-count').textContent = mx.loading && !mx.data
     ? `Loading the ${lb ? 'Leaderboard' : 'Matrix'}…`
     : mx.data
-      ? `${int(total)} ${lb ? `${total === 1 ? 'dev' : 'devs'} ranked` : `real ${total === 1 ? 'dev' : 'devs'} plotted`}${mx.source === 'all' && c ? ` · ${int(c.cli)} from CLI · ${int(c.export + c.memory)} from chats` : ''}`
+      ? `${int(total)} ${total === 1 ? 'dev' : 'devs'} ${lb ? 'ranked' : 'plotted'}`
       : mx.error?.code === 'unconfigured' || !configured ? 'Opening soon'
         : idle ? `Loading the ${lb ? 'Leaderboard' : 'Matrix'}…` : 'Not reachable right now';
   const status = $('matrix-status');
@@ -775,49 +783,130 @@ function renderMatrix() {
   status.hidden = !mx.error;
   $('matrix-png').disabled = !mx.data;
   // controls
-  matrixSeg($('matrix-source'), SOURCE_FILTERS, mx.source, 'mxSource');
-  matrixSeg($('lb-source'), SOURCE_FILTERS, mx.source, 'mxSource');
   matrixSeg($('matrix-compass'), COMPASS_KEYS.map((key) => ({ key, label: COMPASSES[key].title.split(' ')[0] })), compass, 'mxCompass');
-  // the plot
+  // the Leaderboard table: render only when its tab is active
+  if (lb) return renderLeaderboard();
+  // the plot, with your dot and the selected one in terracotta
+  const sel = selectedPoint();
   const box = $('matrix-plot-box');
   box.setAttribute('aria-busy', String(mx.loading));
-  box.innerHTML = renderMatrixSvg({ points, mine, compassKey: compass, theme: state.theme, width: MX_SIZE, height: MX_SIZE, medians: mx.data?.medians ?? null, mineLabel: label });
-  const still = mx.selected ? points.find((p) => p.id === mx.selected) ?? (mx.pinned?.id === mx.selected ? mx.pinned : null) : null;
-  showPoint(still);
-  // where you land
-  const where = $('matrix-where');
-  where.hidden = !mine;
-  if (mine) {
-    const pc = computePercentiles(mine, points, compass);
-    const list = $('matrix-where-list');
-    list.replaceChildren(...(pc.enough
-      ? [...pc.items.map((it) => {
-          const li = el('li');
-          li.append(el('span', null, it.label), el('b', null, `${it.pct}%`));
-          li.setAttribute('aria-label', it.text);
-          return li;
-        }), el('li', 'fine', `${getSubmittedId() ? 'Your dot' : 'Your loaded cards'}, against ${int(pc.n)} other plotted ${pc.n === 1 ? 'dev' : 'devs'}.`),
-        ...(mx.data?.sampled ? [el('li', 'fine', `Based on the latest ${int(SERVER_POINT_CAP)} plotted devs`)] : [])]
-      : [el('li', 'fine', mx.data ? 'Your percentiles appear once three or more devs are plotted here.' : 'Your percentiles appear when the Matrix loads.')]));
-  }
-  // the Leaderboard table: render only when its tab is active so Matrix-only visits never fetch avatars
-  if (lb) renderLeaderboard();
+  box.innerHTML = renderMatrixSvg({ points, mine, selected: sel, compassKey: compass, theme: state.theme, width: MX_SIZE, height: MX_SIZE, medians: mx.data?.medians ?? null, mineLabel: label });
+  showPoint(sel);
+  renderFindList();
 }
 
-/** Fill the readout for one dot, or show the hint. Every value goes in as text. */
+/** Who a dot is, as the inspector and the percentiles name it. */
+const isMine = (p) => !!p && (p === mxMine.mine || (!!p.id && p.id === getSubmittedId()));
+
+/**
+ * Fill the inspector and "Where ... lands" for one dot (the selection, or a hover preview); with
+ * none, the hint, and your own percentiles when you have a dot. Every value goes in as text.
+ */
 function showPoint(p) {
+  mxShown = p ?? null;
   for (const hot of $('matrix-plot-box').querySelectorAll('circle.hot')) hot.classList.remove('hot');
-  mx.selected = p?.id ?? null;
   $('matrix-readout').hidden = !p;
   $('matrix-inspect-hint').hidden = !!p;
-  if (!p) return;
-  const d = describePoint(p, state.compass);
-  $('mx-r-who').textContent = d.who;
-  $('mx-r-arch').textContent = d.archetype;
-  $('mx-r-src').textContent = d.source;
-  $('mx-r-swear').textContent = d.swear;
-  $('mx-r-spend').textContent = d.spend;
-  $('matrix-plot-box').querySelector(`circle[data-point-id="${CSS.escape(p.id)}"]`)?.classList.add('hot');
+  if (p) {
+    const d = describePoint(p, state.compass);
+    const who = $('mx-r-who');
+    const href = xProfileUrl(d.handle);
+    if (href) {
+      const a = el('a', 'mx-handle', d.handle);
+      a.href = href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      who.textContent = '';
+      who.replaceChildren(a);
+    } else {
+      who.replaceChildren();
+      who.textContent = d.who;
+    }
+    $('mx-r-av').replaceChildren(lbAvatar(d));
+    $('mx-r-arch').textContent = d.archetype;
+    $('mx-r-tokens').textContent = d.tokens;
+    $('mx-r-spend').textContent = d.spend;
+    $('mx-r-swear').textContent = d.swears;
+    $('mx-r-subs').textContent = d.subagents;
+    if (p.id) $('matrix-plot-box').querySelector(`circle[data-point-id="${CSS.escape(p.id)}"]`)?.classList.add('hot');
+  }
+  renderWhere(p ?? mxMine.mine);
+}
+
+/** Live percentiles for `subject` against everyone else on the map. */
+function renderWhere(subject) {
+  const where = $('matrix-where');
+  where.hidden = !subject;
+  if (!subject) return;
+  const points = mx.data?.points ?? [];
+  const mine = isMine(subject);
+  const name = mine ? null : subject.handle ?? 'this dev';
+  $('matrix-where-title').textContent = mine ? 'Where you land' : `Where ${name} lands`;
+  const pc = computePercentiles(subject, points, state.compass);
+  const whose = mine ? (getSubmittedId() ? 'Your dot' : 'Your loaded cards') : name.replace(/^this/, 'This');
+  $('matrix-where-list').replaceChildren(...(pc.enough
+    ? [...pc.items.map((it) => {
+        const li = el('li');
+        li.append(el('span', null, it.label), el('b', null, `${it.pct}%`));
+        li.setAttribute('aria-label', it.text);
+        return li;
+      }), el('li', 'fine', `${whose}, against ${int(pc.n)} other plotted ${pc.n === 1 ? 'dev' : 'devs'}.`),
+      ...(mx.data?.sampled ? [el('li', 'fine', `Based on the latest ${int(SERVER_POINT_CAP)} plotted devs`)] : [])]
+    : [el('li', 'fine', mx.data ? 'Percentiles appear once three or more devs are plotted here.' : 'Percentiles appear when the Matrix loads.')]));
+}
+
+/** The directory beside the plot: everyone ranked by tokens, or the handles matching #mx-find. */
+function renderFindList() {
+  const res = findRows({ points: mx.data?.points ?? [], boardPoints: mx.data?.boardPoints ?? null, query: mx.find, compassKey: state.compass });
+  findPoints = new Map(res.rows.map((r) => [r.id, r.point]));
+  const mineId = getSubmittedId();
+  $('mx-list').replaceChildren(...res.rows.map((r) => {
+    const li = el('li');
+    const b = el('button', `mx-item${r.id === mx.selected ? ' on' : ''}`);
+    b.type = 'button';
+    b.dataset.mxPick = r.id;
+    if (r.id === mx.selected) b.setAttribute('aria-current', 'true');
+    b.setAttribute('aria-label', `Show ${r.who} on the Matrix, rank ${r.rank}`);
+    const name = el('span', 'mx-item-name');
+    const line = el('span', 'mx-item-line');
+    line.append(el('span', 'mx-item-who', r.who));
+    if (r.id === mineId) line.append(el('span', 'lb-you', 'You'));
+    name.append(line, el('span', 'mx-item-arch', r.archetype));
+    const stat = el('span', 'mx-item-stat');
+    stat.append(el('b', null, r.primary));
+    if (r.secondary) stat.append(el('small', null, r.secondary));
+    b.append(el('span', 'mx-item-rank', String(r.rank)), lbAvatar(r), name, stat);
+    li.append(b);
+    return li;
+  }));
+  const q = mx.find.trim();
+  const shown = res.rows.length;
+  $('mx-list-note').textContent = !mx.data ? (mx.loading ? 'Loading the community…' : 'The community appears when the Matrix loads.')
+    : q ? (res.total ? `${int(res.total)} ${res.total === 1 ? 'handle matches' : 'handles match'} ${q}` : `No handle on the map matches ${q}.`)
+      : res.ranked ? `Community builders, ranked by tokens${shown < res.total ? ` · top ${int(shown)} of ${int(res.total)}` : ''}` : 'Nobody is on the map yet.';
+  return res;
+}
+
+/** Highlight one dot on the plot, open its card and its percentiles (null clears the selection). */
+function selectPoint(p, { scroll = false } = {}) {
+  mx.selected = p?.id ?? null;
+  mx.pinned = p ?? null;
+  renderMatrix();
+  if (scroll) $('matrix-plot-box').scrollIntoView?.({ block: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+}
+
+/** Typing a full handle selects it; Enter picks the exact match or the first row. */
+function findInput() {
+  mx.find = $('mx-find').value;
+  const res = renderFindList();
+  if (res.exact && res.exact.id !== mx.selected) selectPoint(res.exact);
+}
+function findEnter(e) {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const res = findRows({ points: mx.data?.points ?? [], boardPoints: mx.data?.boardPoints ?? null, query: $('mx-find').value, compassKey: state.compass, limit: 1 });
+  const p = res.exact ?? res.rows[0]?.point;
+  if (p) selectPoint(p, { scroll: true });
 }
 
 function pickPoint(e) {
@@ -826,19 +915,27 @@ function pickPoint(e) {
   if (!rect.width) return;
   const k = MX_SIZE / rect.width;
   const radius = (e.pointerType === 'mouse' ? 12 : 22) * k;
-  const p = nearestPoint(filterPoints(mx.data?.points ?? [], mx.source), state.compass, (e.clientX - rect.left) * k, (e.clientY - rect.top) * k, { width: MX_SIZE, height: MX_SIZE, radius });
-  if (p || e.type === 'click') showPoint(p);
+  const sel = selectedPoint();
+  const candidates = sel && !(mx.data?.points ?? []).includes(sel) ? [...(mx.data?.points ?? []), sel] : mx.data?.points ?? [];
+  const p = nearestPoint(candidates, state.compass, (e.clientX - rect.left) * k, (e.clientY - rect.top) * k, { width: MX_SIZE, height: MX_SIZE, radius });
+  if (e.type === 'click') return selectPoint(p);
+  // hovering previews a dot in the card without moving the highlight
+  if (p && p !== mxShown) showPoint(p);
 }
 
 async function downloadMatrix(button) {
   if (!mx.data) return;
   await withBusy(button, 'Rendering…', async () => {
-    const points = filterPoints(mx.data.points, mx.source);
-    const { mine, label } = myDot();
+    const points = mx.data.points;
+    const own = myDot();
+    // your dot, or else the dot you found on the map
+    const sel = own.mine ? null : selectedPoint();
+    const mine = own.mine ?? sel;
+    const label = own.mine ? own.label : sel ? sel.handle ?? 'Anonymous' : null;
     const host = document.createElement('div');
     host.className = 'offscreen';
     host.innerHTML = renderMatrixCardHtml({
-      points, mine, compassKey: state.compass, theme: state.theme, sourceFilter: mx.source,
+      points, mine, compassKey: state.compass, theme: state.theme,
       total: mx.data.total,
       percentiles: mine ? computePercentiles(mine, points, state.compass) : null,
       medians: mx.data.medians, mineLabel: label,
@@ -918,7 +1015,7 @@ function lbRow(r, mineId) {
   } else line.append(el('span', 'lb-handle', r.who));
   if (mine) line.append(el('span', 'lb-you', 'You'));
   const sub = el('div', 'lb-sub');
-  sub.append(el('span', 'lb-arch', `${r.archetype} · ${r.provider}`), el('span', 'lb-src', r.sourceTag));
+  sub.append(el('span', 'lb-arch', `${r.archetype} · ${r.provider}`));
   name.append(line, sub);
   who.append(lbAvatar(r), name);
   // the active metric
@@ -939,7 +1036,7 @@ function lbRow(r, mineId) {
 }
 
 function renderLeaderboard() {
-  const res = leaderboardRows({ points: mx.data?.points ?? [], boardPoints: mx.data?.boardPoints ?? null, board: mx.board, source: mx.source, query: mx.query, limit: mx.limit });
+  const res = leaderboardRows({ points: mx.data?.points ?? [], boardPoints: mx.data?.boardPoints ?? null, board: mx.board, query: mx.query, limit: mx.limit });
   mx.board = res.board;
   $('board-tabs').replaceChildren(...BOARDS.map(({ key, tab }) => {
     const b = el('button', null, tab);
@@ -955,7 +1052,7 @@ function renderLeaderboard() {
   lbPoints = new Map(res.rows.map((r) => [r.id, r.point]));
   $('board-rows').replaceChildren(...res.rows.map((r) => lbRow(r, mineId)));
   const q = mx.query.trim();
-  $('board-empty').textContent = q && res.ranked ? `No handle on this board matches ${q}.` : mx.board === 'tokens' && mx.source === 'chat' ? 'Chat exports carry no token counts. Try Swears or Polite.' : 'Nobody on this board yet.';
+  $('board-empty').textContent = q && res.ranked ? `No handle on this board matches ${q}.` : 'Nobody on this board yet.';
   $('board-empty').hidden = res.rows.length > 0 || !mx.data;
   const more = res.total - res.rows.length;
   $('lb-more').hidden = more <= 0;
@@ -964,14 +1061,12 @@ function renderLeaderboard() {
     : `${q ? `${int(res.total)} of ${int(res.ranked)}` : int(res.ranked)} on this board${mx.data.sampled ? ' · top rows ranked over everyone' : ''}`;
 }
 
-/** A row's compass (or the row itself) opens that dot on the Matrix tab. */
+/** A row (or its compass) opens that dot on the Matrix tab: highlighted, labelled, its card and percentiles open. */
 function openRow(id) {
   const p = lbPoints.get(id);
   if (!p) return;
   mx.tab = 'matrix';
-  mx.selected = p.id;
-  mx.pinned = p;
-  renderMatrix();
+  selectPoint(p);
   syncHash();
   $('matrix-plot-box').scrollIntoView?.({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
 }
@@ -1098,13 +1193,6 @@ function wireMatrix() {
   $('matrix-png').addEventListener('click', (e) => downloadMatrix(e.currentTarget));
   $('matrix-load').addEventListener('click', () => loadMatrix()); // the explicit ask after landing on #matrix
   $('matrix').addEventListener('click', (e) => {
-    const src = e.target.closest('button[data-mx-source]');
-    if (src) {
-      mx.source = src.dataset.mxSource;
-      mx.selected = null;
-      if (mx.armed) loadMatrix(); // each filter is fetched once per visit, then served from memory
-      else renderMatrix();
-    }
     const cmp = e.target.closest('button[data-mx-compass]');
     if (cmp) { state.compass = cmp.dataset.mxCompass; renderMatrix(); syncHash(); }
     const tab = e.target.closest('button[data-board]');
@@ -1113,7 +1201,12 @@ function wireMatrix() {
     if (view) setTab(view.dataset.mxTab);
     const row = e.target.closest('[data-lb-id]');
     if (row && !e.target.closest('a')) openRow(row.dataset.lbId);
+    const pick = e.target.closest('button[data-mx-pick]');
+    if (pick && findPoints.has(pick.dataset.mxPick)) selectPoint(findPoints.get(pick.dataset.mxPick), { scroll: true });
   });
+  // find a handle on the map: all in this tab, no request
+  $('mx-find').addEventListener('input', findInput);
+  $('mx-find').addEventListener('keydown', findEnter);
   // search and paging stay in this tab: no request
   $('lb-search').addEventListener('input', () => { mx.query = $('lb-search').value; mx.limit = LEADERBOARD_PAGE; renderLeaderboard(); });
   $('lb-more').addEventListener('click', () => { mx.limit += LEADERBOARD_PAGE; renderLeaderboard(); });
@@ -1131,6 +1224,7 @@ function wireMatrix() {
   const box = $('matrix-plot-box');
   box.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') pickPoint(e); });
   box.addEventListener('click', pickPoint);
+  box.addEventListener('pointerleave', () => { if (mxShown?.id !== mx.selected) showPoint(selectedPoint()); });
   // dialog
   $('matrix-form').addEventListener('submit', (e) => { e.preventDefault(); submitDot(); });
   $('matrix-form').addEventListener('input', () => { if (state.view && !state.demo) { mxError(null); previewSubmission(); } });

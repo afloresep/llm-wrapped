@@ -1041,15 +1041,17 @@ test('viewer: static, self-contained, works offline (no external URLs, fonts sel
   assert.match(page, /<h1>Your year with AI, on twelve cards\.<\/h1>/);
   assert.match(page, /\(All 12 Cards\)/);
   assert.doesNotMatch(page + readFileSync(join(web_, 'styles.css'), 'utf8'), /ai-wrapped|AI Wrapped|eight cards|All 8 Cards/);
-  // X and GitHub sit beside the theme toggle in both headers (landing and deck), as icon links that open in a new tab
+  // X and GitHub sit beside the theme toggle in all three headers (landing, deck, community), as icon links that open in a new tab
   const iconLink = (href, label) => new RegExp(`<a class="icon-btn" href="${href}" target="_blank" rel="noopener noreferrer" aria-label="${label}">\\s*<svg class="mark"[^>]*aria-hidden="true">`, 'g');
-  assert.equal(page.match(iconLink('https://x\\.com/afloresep', '@afloresep on X')).length, 2);
-  assert.equal(page.match(iconLink('https://github\\.com/afloresep/llm-wrapped', 'llm-wrapped on GitHub')).length, 2);
-  for (const header of [/<header class="masthead">[\s\S]*?<\/header>/, /<header class="topbar">[\s\S]*?<\/header>/]) {
+  assert.equal(page.match(iconLink('https://x\\.com/afloresep', '@afloresep on X')).length, 3);
+  assert.equal(page.match(iconLink('https://github\\.com/afloresep/llm-wrapped', 'llm-wrapped on GitHub')).length, 3);
+  for (const header of [/<header class="masthead">[\s\S]*?<\/header>/, /<header class="topbar">[\s\S]*?<\/header>/, /<header class="topbar matrix-bar">[\s\S]*?<\/header>/]) {
     const html = header.exec(page)[0];
     const order = ['@afloresep on X', 'llm-wrapped on GitHub', 'aria-label="Dark mode"'].map((s) => html.indexOf(s));
     assert.ok(order.every((i) => i > 0) && order[0] < order[1] && order[1] < order[2], 'X, GitHub, then the theme toggle');
   }
+  const bar = /<header class="topbar matrix-bar">[\s\S]*?<\/header>/.exec(page)[0];
+  assert.match(bar, /<div class="tools">\s*<div class="links">\s*<a class="icon-btn" href="https:\/\/x\.com\/afloresep"/, 'the community bar carries the same .links block inside .tools');
   // Cloudflare Pages: headers ship with the folder
   const headers = readFileSync(join(web_, '_headers'), 'utf8');
   const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(page)[1];
@@ -1449,8 +1451,8 @@ test('matrix: the plot and the share card escape every string and draw the commu
   assert.equal(data.points[4].source, 'cli');
   assert.equal(data.points[4].command.x, 0);
   assert.equal(data.points[0].swear_per_100, 4);
-  assert.deepEqual(matrix.describePoint(data.points[0]), { who: '@dev_one', archetype: 'Hands-Off Boss', source: 'CLI', swear: '4 swears per 100 prompts', spend: 'No token bill recorded' });
-  assert.equal(matrix.describePoint(data.points[1]).spend, 'No token bill (chat data)', 'chat data never has one');
+  assert.deepEqual(matrix.describePoint(data.points[0]), { who: '@dev_one', handle: '@dev_one', initials: 'DO', quadrant: 0, archetype: 'Hands-Off Boss', tokens: '0', spend: '$0', swears: '4', subagents: '0' });
+  assert.ok(!('source' in matrix.describePoint(data.points[1])), 'the inspector never splits people by data source');
 
   // the SVG itself, fed unsanitised strings on purpose
   const raw = [dot('a"><script>alert(1)</script>', { x: -3, y: 2 }), dot('b', { x: 4, y: -6, source: 'export' }), dot('c', { x: 7, y: 7, source: 'memory' }), dot('me-1', { x: 0, y: 0 })];
@@ -1464,8 +1466,8 @@ test('matrix: the plot and the share card escape every string and draw the commu
       for (const [, value] of svg.matchAll(/="([^"]*)"/g)) assert.doesNotMatch(value, /[<>]/, 'no raw markup inside an attribute');
       const dots = [...svg.matchAll(/<circle [^>]*data-point-id="([^"]*)"[^>]*>/g)];
       assert.equal(dots.length, 3, 'three community dots; your plotted dot is drawn once, as yours');
-      assert.equal(dots.filter(([tag]) => tag.includes('fill-opacity=".74"')).length, 1, 'CLI logs are solid ink');
-      assert.equal(dots.filter(([tag]) => tag.includes('stroke-width="1.2"')).length, 2, 'chat exports and memory estimates are rings');
+      assert.equal(dots.filter(([tag]) => tag.includes('fill-opacity=".74"')).length, 3, 'every community dot is the same solid ink, whatever its source');
+      assert.doesNotMatch(svg, /data-source=/, 'no source split on the map');
       assert.match(svg, /<g class="mx-you" data-point-id="me-1">[\s\S]*r="10" fill="none" stroke="#(?:B8422B|DF7862)"/, 'your dot: accent with a ring');
       const { app } = matrix.compassKeys(compassKey);
       for (const name of Object.values(COMPASSES[app].quadrants)) assert.ok(svg.includes(`>${name}<`), `${app}: corner ${name}`);
@@ -1485,19 +1487,22 @@ test('matrix: the plot and the share card escape every string and draw the commu
   // the share card: 540 x 540 CSS px, exported at 2x as 1080 x 1080
   const pc = matrix.computePercentiles(mine, raw, 'command');
   for (const theme of ['light', 'dark']) {
-    const html = matrix.renderMatrixCardHtml({ points: raw, mine, compassKey: 'command', theme, total: 42, sourceFilter: 'all', percentiles: pc });
+    const html = matrix.renderMatrixCardHtml({ points: raw, mine, compassKey: 'command', theme, total: 42, percentiles: pc });
     assert.match(html, new RegExp(`^<article class="aw-card mx-card ${theme}"`));
     assert.match(html, /\.aw-card\.mx-card\{width:540px;height:540px/);
     assert.match(html, /<h2>2026 Community Matrix<\/h2>/);
-    assert.match(html, /42 real devs plotted/);
+    assert.match(html, /<p class="sub">Command × Workflow · 42 real devs plotted<\/p>/, 'no data-source label in the subline');
+    assert.match(html, /<i class="k-dot"><\/i>Community<\/span>/);
+    assert.doesNotMatch(html, /CLI logs|Chat exports|k-cli|k-chat/);
     assert.match(html, /<code>wrapped\.afloresep\.com<\/code>/);
     assert.match(html, /Further toward (?:Micromanager|Vibe Coder) than<\/span><b>\d+%<\/b>/);
     assert.doesNotMatch(html, /<script|<img/i);
     for (const [re, what] of BANNED) assert.doesNotMatch(html.replace(/<svg[\s\S]*<\/svg>/, ''), re, `matrix card: ${what}`);
   }
-  const lonely = matrix.renderMatrixCardHtml({ points: [], total: 1, sourceFilter: 'cli' });
+  const lonely = matrix.renderMatrixCardHtml({ points: [], total: 1 });
   assert.match(lonely, /1 real dev plotted/);
-  assert.match(lonely, /CLI logs/);
+  assert.match(lonely, /Community/);
+  assert.doesNotMatch(lonely, /CLI logs|Chat exports/);
   assert.match(lonely, /by @afloresep<\/span><\/footer>/);
 });
 
@@ -1797,7 +1802,7 @@ async function bootPage(hash, { store = new Map(), api } = {}) {
   return { $, calls, store, restore, settle, clickIn };
 }
 
-test('page: landing on #matrix makes zero requests; Load, filters, server boards, sampling note and removal all work', async (t) => {
+test('page: landing on #matrix loads once; server boards, sampling note, finding a handle on the map and removal all work', async (t) => {
   if (typeof (await import('node:module')).registerHooks !== 'function') return t.skip('module.registerHooks needs Node >= 22.15');
   const sample = [1, 2, 3, 4, 5].map((i) => dot(`p${i}`, { x: i - 3, y: 3 - i, swears: i, spend_usd: i * 10, handle: `@dev${i}` }));
   const king = dot('old_king', { handle: '@old_king', prompts: 100, swears: 90 });
@@ -1825,8 +1830,14 @@ test('page: landing on #matrix makes zero requests; Load, filters, server boards
     await settle();
     assert.deepEqual(calls.map((c) => [c.method, c.url]), [['GET', 'https://matrix.example.test/api/matrix?year=2026&source=all']]);
     assert.equal($('matrix-load-row').hidden, true);
-    assert.match($('matrix-count').textContent, /^9,000 real devs plotted · 8,000 from CLI · 1,000 from chats$/);
+    assert.equal($('matrix-count').textContent, '9,000 devs plotted', 'one clean count, no split by data source');
     assert.equal(allText($('board-rows')).trim(), '', 'Matrix-only load renders no hidden Leaderboard rows or avatars');
+    // the directory beside the plot: everyone, ranked by tokens, plus the server's top rows past the scatter cap
+    const listIds = () => $('mx-list').children.map((li) => li.children[0].dataset.mxPick);
+    assert.deepEqual(listIds(), ['p5', 'p4', 'p3', 'p2', 'p1', 'old_king'], 'nobody logged tokens here, so the bigger bill ranks first');
+    assert.match($('mx-list-note').textContent, /^Community builders, ranked by tokens/);
+    assert.equal($('matrix-where-title').textContent, 'Where you land', 'your plotted dot gets percentiles before anything is selected');
+    assert.equal($('matrix-readout').hidden, true, 'nothing selected yet');
     await clickIn({ mxTab: 'leaderboard' });
     assert.equal(allText($('board-rows')).trim(), '', 'Tokens is the default board, and nobody here logged tokens');
     await clickIn({ board: 'sweariest' });
@@ -1834,19 +1845,54 @@ test('page: landing on #matrix makes zero requests; Load, filters, server boards
     assert.ok(!sample.some((p) => p.id === 'old_king'), 'that winner is past the scatter cap');
     assert.match(allText($('matrix-where-list')), /Based on the latest 2,500 plotted devs/, 'sampled footnote');
 
-    // 3) filters: chat is its own request, then every filter is served from memory
-    await clickIn({ mxSource: 'chat' });
+    // 3) find @handle on the map, with no deck loaded: typing a partial handle filters, a full one selects
+    await clickIn({ mxTab: 'matrix' });
+    $('mx-find').value = 'dev';
+    await $('mx-find').fire('input');
+    assert.deepEqual(listIds().sort(), ['p1', 'p2', 'p3', 'p4', 'p5']);
+    assert.equal($('mx-list-note').textContent, '5 handles match dev');
+    assert.equal($('matrix-readout').hidden, true, 'a partial handle selects nobody');
+    $('mx-find').value = '@DEV3';
+    await $('mx-find').fire('input');
+    const svg = () => $('matrix-plot-box').innerHTML;
+    assert.match(svg(), /<g class="mx-sel" data-point-id="p3">[\s\S]*?r="10" fill="none" stroke="#(?:B8422B|DF7862)"[\s\S]*?>@dev3<\/text>/, 'the exact match is highlighted in terracotta with a ring and its name');
+    assert.equal((svg().match(/data-point-id="p3"/g) ?? []).length, 1, 'drawn once, as the selection');
+    assert.equal($('matrix-readout').hidden, false);
+    assert.equal(allText($('mx-r-who')).trim(), '@dev3');
+    assert.deepEqual(walk($('mx-r-who')).filter((n) => n.tagName === 'A').map((n) => [n.href, n.target, n.rel]), [['https://x.com/dev3', '_blank', 'noopener noreferrer']]);
+    assert.equal($('mx-r-arch').textContent, 'Hands-Off Boss');
+    assert.deepEqual(['mx-r-tokens', 'mx-r-spend', 'mx-r-swear', 'mx-r-subs'].map((id) => $(id).textContent), ['0', '$30', '3', '0']);
+    assert.deepEqual(walk($('mx-r-av')).filter((n) => n.tagName === 'IMG').map((n) => [n.src, n.referrerPolicy]), [['https://unavatar.io/x/dev3?fallback=false', 'no-referrer']]);
+    assert.equal($('matrix-where-title').textContent, 'Where @dev3 lands');
+    assert.match(allText($('matrix-where-list')), /Further toward .* than .*%.*@dev3, against 4 other plotted devs/);
+    assert.equal($('mx-list').children.length, 1);
+    assert.equal($('mx-list').children[0].children[0].className, 'mx-item on', 'the selected row is marked in the list');
+    // Enter picks the first match; clicking any row selects it
+    $('mx-find').value = 'dev';
+    await $('mx-find').fire('input');
+    await $('mx-find').fire('keydown', { key: 'Enter' });
+    assert.match(svg(), /<g class="mx-sel" data-point-id="p5">/, 'Enter takes the top match');
+    await clickIn({ mxPick: 'p4' });
+    assert.match(svg(), /<g class="mx-sel" data-point-id="p4">/);
+    assert.equal($('matrix-where-title').textContent, 'Where @dev4 lands');
+    // a server top row past the scatter cap can still be found and is pinned onto the map
+    $('mx-find').value = 'old_king';
+    await $('mx-find').fire('input');
+    assert.match(svg(), /<g class="mx-sel" data-point-id="old_king">[\s\S]*?>@old_king<\/text>/);
+    assert.equal(allText($('mx-r-who')).trim(), '@old_king');
+    // your own plotted dot reads as yours
+    $('mx-find').value = '@dev1';
+    await $('mx-find').fire('input');
+    assert.equal($('matrix-where-title').textContent, 'Where you land');
+    assert.doesNotMatch(svg(), /class="mx-sel"/, 'your dot is drawn once, as yours');
+    $('mx-find').value = 'nobody_here';
+    await $('mx-find').fire('input');
+    assert.equal($('mx-list').children.length, 0);
+    assert.equal($('mx-list-note').textContent, 'No handle on the map matches nobody_here.');
+    $('mx-find').value = '';
+    await $('mx-find').fire('input');
     await settle();
-    assert.equal(calls.length, 2);
-    assert.match(calls[1].url, /source=chat$/);
-    assert.match(allText($('board-rows')), /@chat_king/);
-    assert.doesNotMatch(allText($('board-rows')), /@old_king/);
-    assert.equal($('matrix-where').hidden, true, 'your dot is not in this filter: no percentiles, no footnote');
-    await clickIn({ mxSource: 'all' });
-    await clickIn({ mxSource: 'chat' });
-    await settle();
-    assert.equal(calls.length, 2, 'cached per filter for the visit');
-    await clickIn({ mxSource: 'all' });
+    assert.equal(calls.length, 1, 'finding, picking and selecting are served from memory');
 
     // 4) no deck loaded, yet "Remove my dot" is offered because this browser plotted one
     await $('matrix-plot').click();
@@ -1980,8 +2026,9 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
     "if (state.mode === 'matrix') await loadMatrix({ force: true });", // after submitting
     "if (state.mode === 'matrix') await loadMatrix({ force: true });", // after removing
     "$('matrix-load').addEventListener('click', () => loadMatrix()); // the explicit ask after landing on #matrix",
-    'if (mx.armed) loadMatrix(); // each filter is fetched once per visit, then served from memory',
   ]);
+  assert.doesNotMatch(main, /mx\.source|data-mx-source|mxSource|SOURCE_FILTERS|filterPoints/, 'no source filter left in the page');
+  assert.doesNotMatch(page, /id="(?:lb|matrix)-source"|Which data source|CLI logs|Chat exports|k-cli|k-chat/, 'no source pills or legend split in the markup');
   const boot = main.slice(main.indexOf('// ───────────────────────────── boot'));
   assert.doesNotMatch(boot, /Matrix\(|submitMatrix|deleteMatrix/, 'nothing about the Matrix runs at boot');
   assert.match(boot, /await route\(\{ initial: true \}\);/, 'the first route knows it is the page load');
@@ -1990,6 +2037,10 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   assert.equal([...renderMx.matchAll(/innerHTML/g)].length, 1, 'the one innerHTML is the escaped SVG');
   assert.match(renderMx, /box\.innerHTML = renderMatrixSvg\(/);
   assert.match(renderMx, /\.textContent = d\.who/);
+  assert.match(renderMx, /const href = xProfileUrl\(d\.handle\);/, 'the inspector links only through the validating helper');
+  assert.match(renderMx, /a\.rel = 'noopener noreferrer';/);
+  assert.match(renderMx, /\$\('mx-r-av'\)\.replaceChildren\(lbAvatar\(d\)\)/, 'the inspector avatar goes through the same validated helper');
+  assert.doesNotMatch(renderMx, /insertAdjacentHTML|outerHTML|document\.write/);
   // the Leaderboard table: createElement and textContent, and one innerHTML for the numbers-only glyph
   const renderLb = main.slice(main.indexOf('// ── the Leaderboard table ──'), main.indexOf('// ── the opt-in dialog ──'));
   assert.deepEqual([...renderLb.matchAll(/[\w.]+\.innerHTML = [^;]+/g)].map((m) => m[0]), ['open.innerHTML = renderMiniCompassSvg(r.point, state.theme)']);
@@ -2000,12 +2051,19 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   assert.match(renderLb, /img\.referrerPolicy = 'no-referrer';/);
   assert.match(renderLb, /img\.addEventListener\('error', \(\) => \{ img\.hidden = true; avatarMiss\.add\(src\); \}\)/, 'a missing avatar falls back to the monogram');
   // the markup the view and the dialog need
-  for (const id of ['open-matrix', 'matrix-open', 'plot-me', 'studio-plot', 'matrix', 'matrix-title', 'matrix-count', 'matrix-source', 'matrix-compass', 'matrix-plot', 'matrix-png', 'matrix-plot-box', 'matrix-inspect', 'matrix-where', 'board-tabs', 'board-rows', 'matrix-dialog', 'mxd-handle', 'mxd-anon', 'mxd-json', 'mxd-submit', 'mxd-remove', 'nav-wrapped', 'nav-leaderboard', 'nav-matrix', 'mx-tab-leaderboard', 'mx-tab-matrix', 'lb-pane', 'mx-pane', 'lb-source', 'lb-search', 'lb-more', 'lb-col-metric']) assert.match(page, new RegExp(`id="${id}"`), `index.html has #${id}`);
+  for (const id of ['open-matrix', 'matrix-open', 'plot-me', 'studio-plot', 'matrix', 'matrix-title', 'matrix-count', 'matrix-compass', 'matrix-plot', 'matrix-png', 'matrix-plot-box', 'matrix-inspect', 'matrix-where', 'board-tabs', 'board-rows', 'matrix-dialog', 'mxd-handle', 'mxd-anon', 'mxd-json', 'mxd-submit', 'mxd-remove', 'nav-wrapped', 'nav-leaderboard', 'nav-matrix', 'mx-tab-leaderboard', 'mx-tab-matrix', 'lb-pane', 'mx-pane', 'lb-search', 'lb-more', 'lb-col-metric', 'mx-find', 'mx-list', 'mx-list-note', 'matrix-where-title', 'mx-r-av', 'mx-r-tokens', 'mx-r-spend', 'mx-r-swear', 'mx-r-subs']) assert.match(page, new RegExp(`id="${id}"`), `index.html has #${id}`);
   assert.match(page, /<button class="btn" type="button" id="open-matrix">2026 Leaderboard &amp; Matrix<\/button>/);
   assert.match(page, /<button class="btn quiet" type="button" id="matrix-open">Leaderboard<\/button>/);
   assert.match(page, /<h1 id="matrix-title">2026 Leaderboard<\/h1>/);
   assert.match(page, /<button class="btn primary" type="button" id="matrix-plot" data-plot>\+ Plot my stats<\/button>/);
   assert.match(page, /placeholder="Search @handle\.\.\."/);
+  // the Matrix finder sits at the top of the right column, above the card, the percentiles and the directory
+  const side = /<aside class="mx-side"[\s\S]*?<\/aside>/.exec(page)[0];
+  assert.match(side, /^<aside class="mx-side"[^>]*>\s*<label class="mx-find">\s*<span class="vh">[^<]+<\/span>\s*<input id="mx-find" type="search"[^>]*placeholder="Find yourself or @handle on the map\.\.\."/);
+  const at = (id) => side.indexOf(`id="${id}"`);
+  assert.ok(at('mx-find') < at('matrix-inspect') && at('matrix-inspect') < at('matrix-where') && at('matrix-where') < at('mx-list'), 'find, card, percentiles, directory');
+  for (const label of ['Tokens', 'Spend', 'Swears', 'Subagents']) assert.match(side, new RegExp(`<dt>${label}</dt>`));
+  assert.match(side, /<p class="mx-legend fine" aria-hidden="true"><span><i class="k-dot"><\/i>Community<\/span><span><i class="k-you"><\/i>Selected \/ You<\/span><\/p>/);
   // the section tabs: Wrapped, Leaderboard, Matrix on the landing masthead and on the community bar
   const masthead = /<header class="masthead">[\s\S]*?<\/header>/.exec(page)[0];
   assert.match(masthead, /<nav class="tabs" aria-label="Sections">\s*<a class="tab" href="\.\/" id="nav-wrapped" aria-current="page">Wrapped<\/a>\s*<button class="tab" type="button" id="nav-leaderboard">Leaderboard<\/button>\s*<button class="tab" type="button" id="nav-matrix">Matrix<\/button>\s*<\/nav>/);
@@ -2034,7 +2092,7 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   for (const label of ['Sweariest', 'Most Polite', 'Compute Whales', '3 AM Owls', 'Delegation']) assert.ok(matrix.BOARDS.some((b) => b.label === label), label);
   assert.deepEqual(matrix.BOARDS.map((b) => b.tab), ['Tokens', 'Spend', 'Swears', 'Polite', 'Subagents', '3 AM Owls'], 'six sort tabs, Tokens first');
   assert.equal(matrix.BOARDS[0].key, 'tokens');
-  assert.deepEqual(matrix.SOURCE_FILTERS.map((f) => f.label), ['All', 'CLI logs', 'Chat exports']);
+  assert.equal(matrix.SOURCE_FILTERS, undefined, 'the source filter is gone from the page');
   // copy rules hold in the new markup, styles and strings
   const css = readFileSync(join(web_, 'styles.css'), 'utf8');
   for (const [re, what] of BANNED.slice(0, 3)) {
@@ -2044,6 +2102,11 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   assert.doesNotMatch(css + page, /eyebrow|kicker|text-transform:\s*uppercase/i);
   assert.doesNotMatch(main + css, /—/, 'no em dash in the page code either');
   // every number in the table lines up
+  // the right column matches the plot height on a desktop, and stacks with a scrolling directory on a phone
+  assert.match(css, /\.mx-side\{[^}]*height:0;min-height:100%\}/);
+  assert.match(css, /\.mx-list\{[^}]*overflow-y:auto/);
+  assert.match(css, /@media \(max-width:860px\)\{[\s\S]*?\.mx-side\{height:auto;min-height:0\}[\s\S]*?\.mx-list\{max-height:/);
+  assert.match(css, /@media \(max-width:560px\)\{[\s\S]*?\.matrix-bar \.links\{order:1;margin-left:auto\}/);
   for (const sel of ['.lb-rank', '.lb-stat', '.lb-foot']) assert.match(css, new RegExp(`\\${sel}\\{[^}]*tabular-nums`), `${sel} uses tabular-nums`);
   // the phone layout drops the two gauges, keeps rank, builder, metric and compass
   assert.match(css, /@media \(max-width:680px\)\{[\s\S]*?\.lb-cols,\.lb-row\{grid-template-columns:30px minmax\(0,1fr\) auto 36px;[\s\S]*?\.lb-row \.lb-gauge\{display:none\}/);
@@ -2126,8 +2189,8 @@ test('leaderboard: tokens board sorts by tokens then spend, merges the server to
   assert.deepEqual(res.rows.map((r) => [r.rank, r.id]), [[1, 'e'], [2, 'b'], [3, 'c'], [4, 'a'], [5, 'f']], 'no tokens, no rank; ties go to the bigger bill');
   assert.deepEqual([res.ranked, res.total], [5, 5]);
   const top = res.rows[0];
-  assert.deepEqual([top.primary, top.secondary, top.sourceTag, top.archetype, top.provider], ['168.2B', '$57,682', 'Chat', 'Hands-Off Boss', 'Claude']);
-  assert.equal(res.rows[1].sourceTag, 'CLI');
+  assert.deepEqual([top.primary, top.secondary, top.archetype, top.provider], ['168.2B', '$57,682', 'Hands-Off Boss', 'Claude']);
+  assert.ok(!('sourceTag' in top), 'rows carry no CLI / Chat tag');
   assert.deepEqual([res.rows[1].boss, res.rows[1].micro, res.rows[1].quadrant], [6, -4, 0]);
   assert.equal(res.rows[1].bossTitle, 'Boss or Polite: Boss 6 of 10');
   assert.equal(res.rows[1].microTitle, 'Vibe or Micro: Vibe Coder 4 of 10');
@@ -2212,14 +2275,15 @@ test('page: Leaderboard and Matrix tabs switch in place; landing, #leaderboard a
     await clickIn({ board: 'tokens' });
     await settle();
     assert.equal(calls.length, 1, 'tabs, boards and search trigger no extra requests');
-    assert.equal($('matrix-count').textContent, '3 devs ranked · 2 from CLI · 1 from chats');
+    assert.equal($('matrix-count').textContent, '3 devs ranked');
     const rows = $('board-rows').children;
     assert.deepEqual(rows.map((li) => li.dataset.lbId), ['king', 'p1', 'p2', 'p3'], 'server top row first, then the dots by tokens');
     assert.deepEqual(rows.map((li) => li.className), ['lb-row', 'lb-row', 'lb-row', 'lb-row']);
     assert.deepEqual(rows.map((li) => walk(li).find((n) => /^lb-rank/.test(n.className)).className), ['lb-rank m1', 'lb-rank m2', 'lb-rank m3', 'lb-rank']);
     assert.equal($('lb-col-metric').textContent, 'Tokens');
-    assert.match(allText(rows[1]), /@good_dev .*Hands-Off Boss · Claude .*CLI .*500M .*\$200/);
-    assert.match(allText(rows[3]), /Anonymous .*Chat/);
+    assert.match(allText(rows[1]), /@good_dev .*Hands-Off Boss · Claude .*500M .*\$200/);
+    assert.match(allText(rows[3]), /Anonymous .*Hands-Off Boss · Claude/);
+    assert.ok(rows.every((li) => !/\b(?:CLI|Chat)\b/.test(allText(li)) && !walk(li).some((n) => n.className === 'lb-src')), 'no CLI / Chat pill on any row');
     // avatars and links: only the valid handle gets either, and the hostile one is plain "Anonymous"
     const nodes = walk($('board-rows'));
     const imgs = nodes.filter((n) => n.tagName === 'IMG');
@@ -2265,7 +2329,11 @@ test('page: Leaderboard and Matrix tabs switch in place; landing, #leaderboard a
     await clickIn({ lbId: 'p1' });
     assert.equal($('mx-pane').hidden, false);
     assert.equal($('matrix-title').textContent, '2026 Community Matrix');
-    assert.equal($('mx-r-who').textContent, '@good_dev');
+    assert.equal(allText($('mx-r-who')).trim(), '@good_dev');
+    assert.match($('matrix-plot-box').innerHTML, /<g class="mx-sel" data-point-id="p1">[\s\S]*?<circle [^>]*r="10" fill="none"[\s\S]*?>@good_dev<\/text>/, 'highlighted in terracotta, ringed and labelled on the map');
+    assert.equal($('matrix-where-title').textContent, 'Where @good_dev lands');
+    assert.match(allText($('matrix-where-list')), /Percentiles appear once three or more devs are plotted here\./, 'two other dots are too few to rank against');
+    assert.equal($('matrix-count').textContent, '3 devs plotted');
     assert.equal(location.hash, '#matrix');
     await clickIn({ mxTab: 'leaderboard' });
     await settle();
