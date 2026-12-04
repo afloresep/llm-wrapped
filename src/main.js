@@ -18,7 +18,6 @@ import {
 } from './matrix.js';
 
 const $ = (id) => document.getElementById(id);
-const COFFEE = 'https://buymeacoffee.com/afloresep';
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 const state = {
@@ -54,7 +53,7 @@ function toast(html, ms = 9000) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, ms);
 }
-const savedToast = (what) => toast(`Saved ${what} · 0 bytes uploaded. Made you laugh? <a href="${COFFEE}" target="_blank" rel="noopener">Buy @afloresep a coffee →</a>`);
+const savedToast = (what) => toast(`Saved ${what} · 0 bytes uploaded.`, 5000);
 
 async function copyText(text, done) {
   try {
