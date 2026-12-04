@@ -466,20 +466,20 @@ export function initialsOf(handle) {
   return letters.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 2) || '?';
 }
 
+const AVATAR_ORIGIN = 'https://unavatar.io/x/';
 /**
- * The avatar for a handle, served by our own Worker (never a third party), or null when the
- * handle is not one the Matrix accepts. Only [A-Za-z0-9_] ever reaches the path.
+ * The X avatar for a handle the Matrix accepts, or null when unconfigured or invalid.
+ * Loaded only on the Leaderboard tab with referrerpolicy="no-referrer".
  */
 export function avatarUrl(handle, apiBase = MATRIX_API) {
   const h = matrixHandle(handle);
   if (!h) return null;
-  let base;
   try {
-    base = baseOf(apiBase);
+    baseOf(apiBase);
   } catch {
     return null;
   }
-  return `${base}/api/avatar/${encodeURIComponent(h.slice(1))}`;
+  return `${AVATAR_ORIGIN}${encodeURIComponent(h.slice(1).toLowerCase())}?fallback=false`;
 }
 const X_PROFILE = 'https://x.com/';
 /** The X profile for a handle the Matrix accepts, else null (no link is drawn). */
