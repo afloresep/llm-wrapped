@@ -2076,7 +2076,7 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   assert.match(page, /Stay anonymous \(plot my dot without a handle\)/);
   assert.match(page, /<summary id="mxd-size">Inspect the exact bytes sent<\/summary>/);
   assert.match(page, /<button class="btn primary" type="button" id="matrix-load">Retry<\/button>/);
-  assert.match(page, /<p class="fine">Self-reported summary stats · Opt-in\./);
+  assert.doesNotMatch(page, /Self-reported summary stats/);
   assert.match(page, /id="mxd-anon-note" hidden>[^<]*Previously published data may already have been copied\.<\/p>/);
   assert.match(page, /id="mxd-ephemeral" hidden>[^<]*close this tab[^<]*remove/);
   // "Remove my dot" lives outside the deck-only block, so it is offered with no deck or the demo open
