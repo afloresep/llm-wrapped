@@ -28,6 +28,7 @@ Options
   --inject <file>       Add an agent-written roast ({"archetype": "...", "roast": [3 lines]})
   --include-projects    Include project names (off by default: no names leave the adapters)
   --no-open             Do not open a browser
+  --no-prompt           Skip interactive handle and Community Matrix prompts
   --until <iso-date>    Only count activity up to this moment (reproducible runs)
   -h, --help            Show this help
   -v, --version         Show the version
@@ -59,6 +60,7 @@ try {
       inject: { type: 'string' },
       'include-projects': { type: 'boolean', default: false },
       'no-open': { type: 'boolean', default: false },
+      'no-prompt': { type: 'boolean', default: false },
       until: { type: 'string' },
       home: { type: 'string' }, // undocumented: point at another home directory (tests)
       help: { type: 'boolean', short: 'h', default: false },
@@ -75,8 +77,7 @@ if (args.help) {
   process.exit(0);
 }
 
-const started = performance.now();
-const { buildWrapped, buildRoastPrompt, sanitizeAgentRoast, encodeHash, packShare, shareUrl, cleanHandle, TOOL_VERSION } = await import('../src/index.mjs');
+const { buildWrapped, buildRoastPrompt, sanitizeAgentRoast, encodeHash, packShare, unpackShare, shareUrl, cleanHandle, TOOL_VERSION } = await import('../src/index.mjs');
 
 if (args.version) {
   process.stdout.write(`${TOOL_VERSION}\n`);
@@ -118,6 +119,22 @@ if (args.inject !== undefined) {
   }
 }
 
+const jsonToStdout = args.json && !args.out;
+const promptToStdout = args['roast-prompt'];
+const canPrompt = Boolean(process.stdin.isTTY && process.stdout.isTTY && !jsonToStdout && !promptToStdout && !args['no-prompt'] && !process.env.CI);
+const tty = (jsonToStdout || promptToStdout ? process.stderr : process.stdout).isTTY && !process.env.NO_COLOR;
+const c = (code) => (s) => (tty ? `\u001b[${code}m${s}\u001b[0m` : String(s));
+const bold = c(1);
+const dim = c(2);
+const green = c(32);
+const cyan = c(36);
+
+if (canPrompt && args.handle === undefined) {
+  const { promptHandle } = await import('../src/cli-prompt.mjs');
+  handle = await promptHandle({ cleanHandle, bold, dim });
+}
+
+const started = performance.now();
 let result;
 try {
   result = await buildWrapped({ year, until, home: args.home, includeProjects: args['include-projects'], agent });
@@ -128,7 +145,8 @@ const { payload, audit, sources } = result;
 const h = payload.headline;
 
 // ---- share link (data lives in the URL fragment only)
-const encoded = await encodeHash(packShare(payload, { handle }));
+const share = packShare(payload, { handle });
+const encoded = await encodeHash(share);
 const here = dirname(fileURLToPath(import.meta.url));
 const viewerRoot = join(here, '..', 'web');
 const hasData = !!(h.total_tokens || h.human_prompts);
@@ -155,17 +173,8 @@ if (args.out) {
     fail(`could not write ${args.out}: ${e.message}`);
   }
 }
-const jsonToStdout = args.json && !args.out;
-const promptToStdout = args['roast-prompt'];
 // machine-readable output owns stdout; the human summary then goes to stderr
 const say = jsonToStdout || promptToStdout ? (s = '') => process.stderr.write(`${s}\n`) : (s = '') => process.stdout.write(`${s}\n`);
-
-const tty = (jsonToStdout || promptToStdout ? process.stderr : process.stdout).isTTY && !process.env.NO_COLOR;
-const c = (code) => (s) => (tty ? `\u001b[${code}m${s}\u001b[0m` : String(s));
-const bold = c(1);
-const dim = c(2);
-const green = c(32);
-const cyan = c(36);
 const n = (x) => Math.round(x).toLocaleString('en-US');
 const ok = green('✓');
 const signed = (x) => (x > 0 ? `+${x.toFixed(1)}` : x.toFixed(1));
@@ -280,6 +289,11 @@ if (args.out) say(`  ${ok} wrote ${args.out}`);
 say(dim(`  done in ${elapsed.toFixed(2)}s`));
 say(dim('  built by @afloresep · https://buymeacoffee.com/afloresep'));
 say();
+
+if (canPrompt && hasData) {
+  const { promptMatrixShare } = await import('../src/cli-prompt.mjs');
+  await promptMatrixShare({ view: unpackShare(share), handle, link, bold, dim, green });
+}
 
 if (jsonToStdout) process.stdout.write(json);
 if (promptToStdout) process.stdout.write(`${buildRoastPrompt(payload)}\n`);

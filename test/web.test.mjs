@@ -2030,3 +2030,83 @@ test('viewer: the Community Matrix is wired in, opt-in, and the CSP stays strict
   assert.match(main, /\['studio', 'matrix'\]\.includes\(params\.get\('view'\)\)/);
   assert.match(main, /'&view=matrix'/);
 });
+
+test('cli prompts: handle prompt skips on Enter, cleans valid handle, and Matrix prompt stays 0-network unless confirmed', async () => {
+  const { PassThrough } = await import('node:stream');
+  const { promptHandle, promptMatrixShare, matrixViewLink } = await import('../src/cli-prompt.mjs');
+  const { validateSubmission } = await import('../worker/src/validate.js');
+
+  const askStreams = (reply) => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let written = '';
+    output.on('data', (c) => { written += c; });
+    input.end(`${reply}\n`);
+    return { input, output, text: () => written };
+  };
+
+  // 1. Handle prompt: Enter skips, valid handle normalized, invalid handle safely ignored
+  const skip = askStreams('');
+  assert.equal(await promptHandle({ input: skip.input, output: skip.output, cleanHandle: cli.cleanHandle }), null);
+
+  const okHandle = askStreams('afloresep');
+  assert.equal(await promptHandle({ input: okHandle.input, output: okHandle.output, cleanHandle: cli.cleanHandle }), '@afloresep');
+
+  const badHandle = askStreams('bad handle!');
+  assert.equal(await promptHandle({ input: badHandle.input, output: badHandle.output, cleanHandle: cli.cleanHandle }), null);
+  assert.match(badHandle.text(), /skipping handle/);
+
+  // 2. Matrix prompt: default (Enter / n) makes ZERO network requests
+  const view = cli.unpackShare(DEMO_SHARE);
+  let calls = 0;
+  const noFetch = async () => { calls++; throw new Error('must not fetch'); };
+  for (const answer of ['', 'n', 'no']) {
+    const io = askStreams(answer);
+    const res = await promptMatrixShare({ input: io.input, output: io.output, view, handle: '@afloresep', apiBase: 'https://llm-wrapped-matrix.afloresep01.workers.dev', fetch: noFetch });
+    assert.equal(res.submitted, false);
+    assert.match(io.text(), /kept 100% local/);
+  }
+  assert.equal(calls, 0);
+
+  // 3. Matrix prompt: 'y' sends valid 18-field payload with handle & exact Origin
+  let captured = null;
+  const mockFetch = async (url, init) => {
+    captured = { url, init, body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({ ok: true, id: 'sub_1234567890abcdef', updated: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const yesIo = askStreams('y');
+  const yesRes = await promptMatrixShare({
+    input: yesIo.input,
+    output: yesIo.output,
+    view,
+    handle: '@afloresep',
+    link: 'https://wrapped.afloresep.com/#d=abc',
+    apiBase: 'https://llm-wrapped-matrix.afloresep01.workers.dev',
+    fetch: mockFetch,
+  });
+  assert.equal(yesRes.submitted, true);
+  assert.equal(yesRes.anonymous, false);
+  assert.equal(captured.url, 'https://llm-wrapped-matrix.afloresep01.workers.dev/api/submit');
+  assert.equal(captured.init.headers.Origin, 'https://wrapped.afloresep.com');
+  assert.equal(captured.body.handle, '@afloresep');
+  assert.equal(validateSubmission(captured.body).ok, true, 'CLI submission passes Worker validator');
+  assert.match(yesIo.text(), /plotted on the 2026 Community Matrix \(as @afloresep\)/);
+  assert.match(yesIo.text(), /https:\/\/wrapped\.afloresep\.com\/#d=abc&view=matrix/);
+
+  // 4. Matrix prompt: 'a' sends anonymously (handle: null)
+  const anonIo = askStreams('a');
+  const anonRes = await promptMatrixShare({
+    input: anonIo.input,
+    output: anonIo.output,
+    view,
+    handle: '@afloresep',
+    link: 'https://wrapped.afloresep.com/#d=abc',
+    apiBase: 'https://llm-wrapped-matrix.afloresep01.workers.dev',
+    fetch: mockFetch,
+  });
+  assert.equal(anonRes.submitted, true);
+  assert.equal(anonRes.anonymous, true);
+  assert.equal(captured.body.handle, null);
+  assert.equal(validateSubmission(captured.body).ok, true);
+  assert.equal(matrixViewLink('https://wrapped.afloresep.com/#d=xyz'), 'https://wrapped.afloresep.com/#d=xyz&view=matrix');
+});
