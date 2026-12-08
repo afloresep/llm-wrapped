@@ -996,7 +996,7 @@ function lbAvatar(r) {
 
 function lbRow(r, mineId) {
   const mine = r.id === mineId;
-  const li = el('li', `lb-row${mine ? ' mine' : ''}`);
+  const li = el('li', `lb-row${mine ? ' mine' : ''}${r.banned ? ' banned' : ''}`);
   li.dataset.lbId = r.id;
   const rank = el('span', `lb-rank${r.rank <= 3 ? ` m${r.rank}` : ''}`, String(r.rank));
   rank.setAttribute('aria-label', `Rank ${r.rank}`);
@@ -1013,6 +1013,7 @@ function lbRow(r, mineId) {
     line.append(a);
   } else line.append(el('span', 'lb-handle', r.who));
   if (mine) line.append(el('span', 'lb-you', 'You'));
+  if (r.banned) line.append(el('span', 'lb-banned', 'Banned'));
   const sub = el('div', 'lb-sub');
   sub.append(el('span', 'lb-arch', `${r.archetype} · ${r.provider}`));
   name.append(line, sub);

@@ -12,7 +12,7 @@ import { MATRIX_API } from './matrix-config.js';
 
 export const MATRIX_YEAR = 2026;
 export const MATRIX_SOURCES = ['cli', 'export', 'memory'];
-export const PROVIDERS = ['Claude', 'Codex', 'Antigravity', 'OpenCode', 'Gemini', 'Grok', 'ChatGPT', 'Other'];
+export const PROVIDERS = ['Claude', 'Codex', 'Antigravity', 'OpenCode', 'Gemini', 'Grok', 'Pi', 'ChatGPT', 'Other'];
 export const SITE = 'wrapped.afloresep.com';
 const ID_KEY = 'llm-wrapped-matrix-id';
 const SUB_KEY = 'llm-wrapped-matrix-sub';
@@ -180,6 +180,7 @@ export function normalizeProvider(label) {
   if (/opencode/.test(s)) return 'OpenCode';
   if (/gemini|google/.test(s)) return 'Gemini';
   if (/grok|xai/.test(s)) return 'Grok';
+  if (s === 'pi' || s.includes('pi-coding-agent')) return 'Pi';
   return 'Other';
 }
 
@@ -409,6 +410,9 @@ const BOARD_RULES = {
   night_owls: { keep: (p) => p.prompts >= ACTIVE && p.night_pct > 0, by: ['night_pct', 'prompts'], metric: (p) => `${r1(p.night_pct)}% after 10 PM`, second: (p) => `${int(p.prompts)} prompts` },
   delegation: { keep: (p) => p.subagents > 0, by: ['subagents', 'prompts'], metric: (p) => `${int(p.subagents)} sub-agents`, second: (p) => `${int(p.models_tried)} models tried` },
 };
+/** Handles caught submitting fake numbers. They are shown last on every board with a Banned badge. */
+export const BANNED_HANDLES = Object.freeze(['@thevicpec']);
+export const isBanned = (p) => typeof p?.handle === 'string' && BANNED_HANDLES.includes(p.handle.trim().toLowerCase());
 /** One display row: rank, who, source tag and two stats as plain text. */
 function boardRow(key, p, i) {
   const rule = BOARD_RULES[key];
@@ -519,6 +523,7 @@ function tableRow(key, p, rank) {
     bossTitle: `Boss or Polite: ${lean(c.y, 'Boss', 'Polite')}`,
     microTitle: `Vibe or Micro: ${lean(c.x, 'Micromanager', 'Vibe Coder')}`,
     quadrant: (c.y >= 0 ? 0 : 2) + (c.x < 0 ? 0 : 1),
+    banned: isBanned(p),
     point: p,
   };
 }
@@ -536,9 +541,13 @@ export function leaderboardRows({ points = [], boardPoints = null, board = 'toke
   const seen = new Set();
   const ranked = [];
   for (const p of [...filterPoints(top, source), ...rankPoints(filterPoints(points ?? [], source), key)]) {
-    if (!p?.id || seen.has(p.id)) continue;
+    if (!p?.id || seen.has(p.id) || isBanned(p)) continue;
     seen.add(p.id);
     ranked.push(p);
+  }
+  // banned handles sit below everyone on every board, whatever their numbers
+  for (const p of filterPoints(points ?? [], source)) {
+    if (p?.id && !seen.has(p.id) && isBanned(p)) { seen.add(p.id); ranked.push(p); }
   }
   const q = normQuery(query);
   const matching = [];
