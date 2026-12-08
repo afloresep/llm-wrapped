@@ -2177,6 +2177,16 @@ test('leaderboard: avatars and X links exist only for handles the Matrix accepts
   for (const r of rows) assert.equal(matrix.xProfileUrl(r.handle) === null, r.handle === null);
 });
 
+test('leaderboard: a banned handle is ranked last with a banned flag, even when the server ranks it first', () => {
+  const pts = matrix.sanitizeMatrix({ points: [
+    dot('cheat', { tokens_m: 500000, spend_usd: 500000, handle: '@TheVicPec' }),
+    dot('a', { tokens_m: 10, handle: '@alpha' }),
+    dot('b', { tokens_m: 20, handle: '@bravo' }),
+  ] }).points;
+  const res = matrix.leaderboardRows({ points: pts, boardPoints: { tokens: [pts[0]] } });
+  assert.deepEqual(res.rows.map((r) => [r.rank, r.id, r.banned]), [[1, 'b', false], [2, 'a', false], [3, 'cheat', true]]);
+});
+
 test('leaderboard: tokens board sorts by tokens then spend, merges the server top rows, and search keeps ranks', () => {
   const pts = matrix.sanitizeMatrix({ points: [
     dot('a', { tokens_m: 100, spend_usd: 5, handle: '@alpha' }),
